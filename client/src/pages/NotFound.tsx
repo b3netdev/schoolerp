@@ -88,7 +88,7 @@ const NotFound = () => {
           </Card>
 
           <p className="mt-6 text-center text-xs text-muted-foreground">
-            {import.meta.env.VITE_SCHOOL_NAME || "School Admin Panel"} · Secure
+            {import.meta.env.VITE_SCHOOL_NAME || "EduSyncOne"} · Secure
             Administration System
           </p>
         </div>

@@ -638,6 +638,10 @@ export class TeacherController {
           profile_image: teacher.profile_image,
 
           role: "teacher",
+
+          default_academic_session: defaultSession.name,
+
+          academic_year_id: defaultSession.id,
         },
       });
     },

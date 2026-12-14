@@ -19,7 +19,7 @@ type TeacherSigninProps = {
 export default function TeacherSignin({
   onSubmit,
   onForgotPassword,
-  schoolName = "School ERP",
+  schoolName = "EduSyncOne",
 }: TeacherSigninProps) {
   const teacherIdId = useId();
   const passwordId = useId();

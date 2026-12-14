@@ -35,7 +35,7 @@ const AdminSignin = () => {
 
           <h1>
             Welcome Back to <br />
-            {import.meta.env.VITE_SCHOOL_NAME || "BrightPath Academy"}
+            {import.meta.env.VITE_SCHOOL_NAME || "EduSyncOne"}
           </h1>
 
           <p>

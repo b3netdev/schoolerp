@@ -54,7 +54,7 @@ export default function Login({ onLogin }: LoginProps) {
             <div className="w-10 h-10 bg-primary rounded-xl flex items-center justify-center">
               <School className="w-5 h-5 text-white" />
             </div>
-            <span className="text-white font-bold text-xl">EduAdmin</span>
+            <span className="text-white font-bold text-xl">EduSyncOne</span>
           </div>
           <p className="text-white/50 text-sm">School Management System</p>
         </div>
@@ -106,7 +106,7 @@ export default function Login({ onLogin }: LoginProps) {
             <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
               <School className="w-4 h-4 text-white" />
             </div>
-            <span className="text-foreground font-bold text-lg">EduAdmin</span>
+            <span className="text-foreground font-bold text-lg">EduSyncOne</span>
           </div>
 
           <div className="mb-8">
@@ -225,7 +225,7 @@ export default function Login({ onLogin }: LoginProps) {
           </form>
 
           <p className="mt-8 text-center text-xs text-muted-foreground">
-            © 2024 EduAdmin · School Management System
+            © 2024 EduSyncOne · School Management System
           </p>
         </div>
       </div>

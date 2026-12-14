@@ -8,6 +8,7 @@ import {
   User,
   Settings,
   CalendarDays,
+  Loader2,
 } from "lucide-react";
 
 import { Avatar } from "@/components/common/Avatar";
@@ -50,6 +51,7 @@ export function Navbar({
   const [profileOpen, setProfileOpen] = useState(false);
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(true);
+  const [changingSession, setChangingSession] = useState(false);
   const [path,setPath ] = useState("")
   const location = useLocation();
   
@@ -127,17 +129,22 @@ export function Navbar({
         (session) => Number(session.id) === Number(academicYearId),
       ) || null;
 
-    console.log(selectedSession, "SELECETED SESSION")
-    const data = await api.post("/auth/switch-academic-session", {
-      academic_session_id: selectedSession?.id,
-    });
+    if (!selectedSession) return;
 
-    if (data?.data?.success == true) {
-      dispatch(setAuth(data.data.data))
-       navigate(`/${data.data. data.role}/${path}`);
+    setChangingSession(true);
+    try {
+      const response = await api.post("/auth/switch-academic-session", {
+        academic_session_id: selectedSession.id,
+      });
+
+      if (response?.data?.success === true) {
+        dispatch(setAuth(response.data.data));
+        dispatch(setAcademicYear(selectedSession));
+        navigate(`/${response.data.data.role}/${path}`);
+      }
+    } finally {
+      setChangingSession(false);
     }
-
-    dispatch(setAcademicYear(selectedSession));
   };
 
   return (
@@ -165,7 +172,7 @@ export function Navbar({
             onChange={(event) =>
               handleAcademicYearChange(Number(event.target.value))
             }
-            disabled={loadingSessions}
+            disabled={loadingSessions || changingSession}
             className="w-full h-9 pl-9 pr-8 bg-muted border-0 rounded-lg text-sm text-foreground appearance-none cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:cursor-not-allowed"
             data-testid="academic-year-dropdown"
           >
@@ -180,7 +187,14 @@ export function Navbar({
             ))}
           </select>
 
-          <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+          {changingSession ? (
+            <Loader2
+              className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground animate-spin"
+              aria-label="Changing academic session"
+            />
+          ) : (
+            <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+          )}
         </div>
       </div>
 

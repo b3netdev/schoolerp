@@ -249,7 +249,7 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
 
             <div>
               <span className="text-sidebar-foreground font-bold text-base">
-                EduAdmin
+                EduSyncOne
               </span>
 
               <p className="text-sidebar-foreground/50 text-xs">

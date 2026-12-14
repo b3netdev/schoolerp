@@ -45,7 +45,7 @@ export function MainLayout() {
   };
   const title =
     pageTitles[location.pathname] ||
-    "EduAdmin";
+    "EduSyncOne";
 
   return (
     <div className="h-screen bg-background flex overflow-hidden">

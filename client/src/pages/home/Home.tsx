@@ -31,7 +31,7 @@ const Home = () => {
 
           <p className={styles.welcomeText}>Welcome to</p>
 
-          <h1>{import.meta.env.VITE_SCHOOL_NAME}</h1>
+          <h1>{import.meta.env.VITE_SCHOOL_NAME || "EduSyncOne"}</h1>
 
           <h2>A clear path for potential</h2>
 

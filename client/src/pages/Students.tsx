@@ -10,6 +10,9 @@ import { StatusTabs, StatusTabOption } from "@/components/common/StatusTabs";
 import { ListingSkeleton } from "@/components/tables/ListingSkeleton";
 import { Modal } from "@/components/common/Modal";
 import * as XLSX from "xlsx";
+import { toast } from "sonner";
+import api from "@/lib/api";
+import { getProfileImageUrl } from "@/lib/profileImage";
 import { useAppSelector } from "../../redux/hooks";
 import useStudent, {
   StudentStatusFilter,
@@ -19,7 +22,7 @@ import useSettings from "@/hooks/useSettngs"
 import useClassSection from "@/hooks/useClassSection";
 import type { Student } from "../../redux/slicers/studentSlicer";
 
-type StudentTableRow = Student & { full_name: string };
+type StudentTableRow = Student & { full_name: string; class_label: string; avatar_url?: string };
 
 const statusTabs: StatusTabOption<StudentStatusFilter>[] = [
   { value: "all", label: "All" },
@@ -31,6 +34,7 @@ const statusTabs: StatusTabOption<StudentStatusFilter>[] = [
 const columns: Column[] = [
   { key: "student_code", label: "Student Code" },
   { key: "full_name", label: "Student", type: "avatar-text" },
+  { key: "class_label", label: "Class" },
   { key: "email", label: "Email" },
   { key: "phone", label: "Phone" },
   { key: "status", label: "Status", type: "badge" },
@@ -50,6 +54,14 @@ function normalizeSettings(response: unknown): SettingRecord[] {
 function getFullName(student: Student): string {
   return `${student.first_name || ""} ${student.last_name || ""}`.trim();
 }
+
+function getClassLabel(student: Student): string {
+  const parts = [student.class_name, student.section_name].filter(Boolean);
+  return parts.length ? parts.join(" - ") : "Not assigned";
+}
+
+const SEARCH_DEBOUNCE_MS = 350;
+const EXPORT_PAGE_SIZE = 20;
 
 const bloodGroupOptions = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map(
   (value) => ({ label: value, value }),
@@ -83,7 +95,6 @@ const META_FIELD_GROUPS: { section: string; fields: FieldDef[] }[] = [
         type: "select",
         options: bloodGroupOptions,
       },
-      { key: "profile_image", label: "Profile Image URL", type: "text" },
       { key: "nationality", label: "Nationality", type: "text" },
       { key: "religion", label: "Religion", type: "text" },
       {
@@ -174,19 +185,50 @@ const META_FIELDS: FieldDef[] = META_FIELD_GROUPS.flatMap((group) =>
   group.fields.map((field) => ({ ...field, section: group.section })),
 );
 
-const META_FIELD_KEYS = META_FIELDS.map((field) => field.key);
+/** Uploads a student photo and returns its stored path (saved in meta.profile_image). */
+async function uploadStudentPhoto(file: File): Promise<string | null> {
+  try {
+    const body = new FormData();
+    body.append("photo", file);
+    const response = await api.post("/student/upload-photo", body);
+    return typeof response.data?.data?.path === "string" ? response.data.data.path : null;
+  } catch {
+    // The API client already shows an error toast.
+    return null;
+  }
+}
 
+// Shown first in the form, above the grouped sections; saved as meta.profile_image.
+const PHOTO_FIELD: FieldDef = {
+  key: "profile_image",
+  label: "Photo",
+  type: "image",
+  uploadImage: uploadStudentPhoto,
+  hint: "PNG, JPG or WEBP, up to 2 MB. A square photo looks best.",
+};
+
+const META_FIELD_KEYS = [PHOTO_FIELD.key, ...META_FIELDS.map((field) => field.key)];
+
+/**
+ * Empty fields are left out, except when editing a field that previously had a
+ * value: that one is sent as "" so clearing it actually clears it on the server.
+ */
 function buildMetaPayload(
   values: FormValues,
+  previous?: Student["meta"],
 ): Record<string, string | number | boolean> {
   const meta: Record<string, string | number | boolean> = {};
 
   META_FIELD_KEYS.forEach((key) => {
     const value = values[key];
 
-    if (value !== undefined && value !== "") {
-      meta[key] = value;
+    if (value === undefined) return;
+    if (value === "") {
+      const hadValue = previous?.[key] !== undefined && previous?.[key] !== null && previous?.[key] !== "";
+      if (hadValue) meta[key] = "";
+      return;
     }
+    meta[key] = value;
   });
 
   return meta;
@@ -221,6 +263,10 @@ export default function Students() {
   );
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [exporting, setExporting] = useState<"csv" | "xlsx" | null>(null);
+  const reloadList = () => setReloadKey((key) => key + 1);
   const [page, setPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [isLoading, setIsLoading] = useState(false);
@@ -230,6 +276,7 @@ export default function Students() {
   const [statusFilter, setStatusFilter] = useState<StudentStatusFilter>("all");
 
   const [editItem, setEditItem] = useState<Student | null>(null);
+  const [viewItem, setViewItem] = useState<Student | null>(null);
   const [deleteItem, setDeleteItem] = useState<Student | null>(null);
   const [restoreItem, setRestoreItem] = useState<Student | null>(null);
   const [permanentDeleteItem, setPermanentDeleteItem] = useState<Student | null>(null);
@@ -274,6 +321,7 @@ export default function Students() {
     currentLimit = itemsPerPage,
     classId = selectedClassId ? Number(selectedClassId) : undefined,
     sectionId = selectedSectionId ? Number(selectedSectionId) : undefined,
+    keyword = debouncedSearch,
   ) => {
     try {
       setIsLoading(true);
@@ -283,6 +331,8 @@ export default function Students() {
         currentLimit,
         classId,
         sectionId,
+        undefined,
+        keyword,
       );
 
       if (response && currentPage > response.totalPages) {
@@ -295,10 +345,23 @@ export default function Students() {
     }
   };
 
+  // Search runs on the server (across every page), after the user pauses typing.
   useEffect(() => {
-    void loadStudents(statusFilter, page, itemsPerPage, selectedClassId ? Number(selectedClassId) : undefined, selectedSectionId ? Number(selectedSectionId) : undefined);
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    void loadStudents(
+      statusFilter,
+      page,
+      itemsPerPage,
+      selectedClassId ? Number(selectedClassId) : undefined,
+      selectedSectionId ? Number(selectedSectionId) : undefined,
+      debouncedSearch,
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter, page, itemsPerPage, selectedClassId, selectedSectionId]);
+  }, [statusFilter, page, itemsPerPage, selectedClassId, selectedSectionId, debouncedSearch, reloadKey]);
 
   useEffect(() => {
     getClassSections("all");
@@ -328,13 +391,10 @@ export default function Students() {
           .trim()
           .toLowerCase();
 
-        if (generationType === "auto") {
+        // Not configured yet (or anything other than "manual") means codes are generated automatically.
+        if (generationType !== "manual") {
           setStudentCodeRules({ generationType: "auto" });
           return;
-        }
-
-        if (generationType !== "manual") {
-          throw new Error("student_code_generated_by must be auto or manual");
         }
 
         const prefix = String(
@@ -344,7 +404,9 @@ export default function Students() {
           .toUpperCase();
 
         if (!prefix) {
-          throw new Error("Student code prefix is not configured");
+          throw new Error(
+            "Student codes are set to manual, but no prefix is saved. Add one in Settings → Students.",
+          );
         }
 
         const digitLength = Number(
@@ -352,7 +414,9 @@ export default function Students() {
         );
 
         if (!Number.isInteger(digitLength) || digitLength <= 0) {
-          throw new Error("Student code length must be a positive integer");
+          throw new Error(
+            "Student codes are set to manual, but the code length is missing. Set it in Settings → Students.",
+          );
         }
 
         setStudentCodeRules({ generationType: "manual", prefix, digitLength });
@@ -392,6 +456,7 @@ export default function Students() {
 
   const addFields: FieldDef[] = useMemo(() => {
     const fields: FieldDef[] = [
+      PHOTO_FIELD,
       { key: "first_name", label: "First Name", required: true },
       { key: "last_name", label: "Last Name" },
       {
@@ -432,7 +497,7 @@ export default function Students() {
     ];
 
     if (studentCodeRules.generationType === "manual") {
-      fields.splice(2, 0, {
+      fields.splice(3, 0, {
         key: "student_code",
         label: `Student Code (${studentCodeRules.prefix}...)`,
         required: true,
@@ -446,6 +511,7 @@ export default function Students() {
 
   const editFields: FieldDef[] = useMemo(
     () => [
+      PHOTO_FIELD,
       { key: "first_name", label: "First Name", required: true },
       { key: "last_name", label: "Last Name" },
       { key: "email", label: "Email", type: "email" },
@@ -477,25 +543,22 @@ export default function Students() {
   );
 
   const tableData: StudentTableRow[] = useMemo(
-    () => students.map((student) => ({ ...student, full_name: getFullName(student) })),
+    () =>
+      students.map((student) => ({
+        ...student,
+        full_name: getFullName(student),
+        class_label: getClassLabel(student),
+        avatar_url: getProfileImageUrl(
+          typeof student.meta?.profile_image === "string" ? student.meta.profile_image : undefined,
+        ),
+      })),
     [students],
   );
 
-  const filtered = useMemo(() => {
-    const keyword = search.trim().toLowerCase();
-    if (!keyword) return tableData;
-
-    return tableData.filter(
-      (student) =>
-        student.student_code.toLowerCase().includes(keyword) ||
-        student.full_name.toLowerCase().includes(keyword) ||
-        student.email?.toLowerCase().includes(keyword) ||
-        student.phone?.toLowerCase().includes(keyword),
-    );
-  }, [search, tableData]);
-
   const totalPages = Math.max(1, pagination.totalPages || 1);
-  const paginatedData = filtered;
+  const paginatedData = tableData;
+  const firstRow = pagination.total === 0 ? 0 : (page - 1) * itemsPerPage + 1;
+  const lastRow = Math.min(pagination.total, (page - 1) * itemsPerPage + tableData.length);
 
   const buildAddPayload = (values: FormValues): AddStudentPayload => ({
     first_name: String(values.first_name ?? "").trim(),
@@ -525,6 +588,7 @@ export default function Students() {
 
     if (result) {
       setAddOpen(false);
+      reloadList();
     }
   } finally {
     setLoading(false);
@@ -546,13 +610,14 @@ const handleEdit = async (values: FormValues) => {
       class_section_id: values.class_section_id
         ? Number(values.class_section_id)
         : undefined,
-      meta: buildMetaPayload(values),
+      meta: buildMetaPayload(values, editItem.meta),
     };
 
     const result = await updateStudentRecord(payload);
 
     if (result) {
       setEditItem(null);
+      reloadList();
     }
   } finally {
     setLoading(false);
@@ -563,6 +628,7 @@ const handleEdit = async (values: FormValues) => {
     const result = await deleteStudentRecord(deleteItem.id);
     if (result) {
       setDeleteItem(null);
+      reloadList();
     }
   };
 
@@ -571,6 +637,7 @@ const handleEdit = async (values: FormValues) => {
     const result = await restoreStudentRecord(restoreItem.id);
     if (result) {
       setRestoreItem(null);
+      reloadList();
     }
   };
 
@@ -579,53 +646,92 @@ const handleEdit = async (values: FormValues) => {
     const result = await hardDeleteStudentRecord(permanentDeleteItem.id);
     if (result) {
       setPermanentDeleteItem(null);
+      reloadList();
     }
   };
 
   const handleDownloadSample = () => {
+    const firstSection = classSectionRelations[0];
+    const secondSection = classSectionRelations[1] ?? firstSection;
     const sampleRows = [
       ["first_name", "last_name", "email", "phone", "password", "status", "class_section_id"],
-      ["Alice", "Johnson", "alice@example.com", "9876543210", "secret123", "active", "1"],
-      ["Bob", "Smith", "bob@example.com", "9123456780", "secret123", "inactive", "2"],
+      ["Alice", "Johnson", "alice@example.com", "9876543210", "secret123", "active", firstSection ? firstSection.id : 1],
+      ["Bob", "Smith", "bob@example.com", "9123456780", "secret123", "inactive", secondSection ? secondSection.id : 2],
     ];
 
-    const worksheet = XLSX.utils.aoa_to_sheet(sampleRows);
     const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Students");
-    XLSX.writeFile(workbook, "student_bulk_upload_sample.csv");
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(sampleRows), "Students");
+
+    // Second sheet so people can look up which class_section_id to use.
+    const referenceRows = [
+      ["class_section_id", "Class", "Section", "Class teacher"],
+      ...classSectionRelations.map((item) => [item.id, item.class_name, item.section_name, item.teacher_name ?? ""]),
+    ];
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(referenceRows), "Class section IDs");
+
+    XLSX.writeFile(workbook, "student_bulk_upload_sample.xlsx");
   };
 
-  const handleExportStudents = (format: "csv" | "xlsx") => {
-    const exportRows = search.trim() ? filtered : tableData;
+  /** Fetch every student matching the current filters and search (all pages). */
+  const fetchAllStudentsForExport = async (): Promise<Student[]> => {
+    const all: Student[] = [];
+    let currentPage = 1;
+    let lastPage = 1;
 
-    const rows = exportRows.map((student) => ({
-      "Student Code": student.student_code ?? "",
-      "First Name": student.first_name ?? "",
-      "Last Name": student.last_name ?? "",
-      "Email": student.email ?? "",
-      "Phone": student.phone ?? "",
-      Status: student.status ?? "",
-      Class: student.class_name ?? "",
-      Section: student.section_name ?? "",
-      "Created At": student.created_at ? new Date(student.created_at).toLocaleString() : "",
-    }));
+    do {
+      const response = await api.get("/student/get-students", {
+        params: {
+          status: statusFilter,
+          page: currentPage,
+          limit: EXPORT_PAGE_SIZE,
+          ...(selectedClassId ? { class_id: Number(selectedClassId) } : {}),
+          ...(selectedSectionId ? { section_id: Number(selectedSectionId) } : {}),
+          ...(debouncedSearch ? { search: debouncedSearch } : {}),
+        },
+      });
+      const data = response.data?.data;
+      all.push(...(Array.isArray(data?.students) ? data.students : []));
+      lastPage = Number(data?.totalPages ?? 1);
+      currentPage += 1;
+    } while (currentPage <= lastPage && currentPage <= 1000);
 
-    if (rows.length === 0) {
-      return;
+    return all;
+  };
+
+  const handleExportStudents = async (format: "csv" | "xlsx") => {
+    try {
+      setExporting(format);
+      const exportStudents = await fetchAllStudentsForExport();
+
+      if (exportStudents.length === 0) {
+        toast.info("There are no students to export with the current filters.");
+        return;
+      }
+
+      const rows = exportStudents.map((student) => ({
+        "Student Code": student.student_code ?? "",
+        "First Name": student.first_name ?? "",
+        "Last Name": student.last_name ?? "",
+        Email: student.email ?? "",
+        Phone: student.phone ?? "",
+        Status: student.status ?? "",
+        Class: student.class_name ?? "",
+        Section: student.section_name ?? "",
+        "Created At": student.created_at ? new Date(student.created_at).toLocaleString() : "",
+      }));
+
+      const worksheet = XLSX.utils.json_to_sheet(rows);
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Students");
+
+      const stamp = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(workbook, `students_${stamp}.${format}`, { bookType: format });
+      toast.success(`Exported ${rows.length} student${rows.length === 1 ? "" : "s"}.`);
+    } catch {
+      // The API client already shows an error toast.
+    } finally {
+      setExporting(null);
     }
-
-    const worksheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Students");
-
-    const filename = `students_export.${format === "csv" ? "csv" : "xlsx"}`;
-
-    if (format === "csv") {
-      XLSX.writeFile(workbook, filename, { bookType: "csv" });
-      return;
-    }
-
-    XLSX.writeFile(workbook, filename, { bookType: "xlsx" });
   };
 
   const handleBulkUpload = async () => {
@@ -640,6 +746,7 @@ const handleEdit = async (values: FormValues) => {
       setUploadSummary(result?.message ?? "Students uploaded successfully.");
       setSelectedFile(null);
       setUploadOpen(false);
+      reloadList();
     } catch (error: any) {
       const backendErrors = error?.response?.data?.errors ?? [];
       const message = error?.response?.data?.message ?? "Unable to upload students.";
@@ -650,17 +757,16 @@ const handleEdit = async (values: FormValues) => {
     }
   };
 
+  const handleViewClick = (row: Record<string, unknown>) => {
+    const selected = students.find((student) => student.id === Number(row.id));
+    if (selected) setViewItem(selected);
+  };
+
   const handleEditClick = (row: Record<string, unknown>) => {
     if (statusFilter === "trash") return;
     const selected = students.find((student) => student.id === Number(row.id));
-    console.log(students)
     if (selected) setEditItem(selected);
   };
-
-
-  useEffect(() => {
-    console.log(editItem, "EDIT ITEMS")
-  }, [editItem])
 
   const handleDeleteClick = (row: Record<string, unknown>) => {
     const selected = students.find((student) => student.id === Number(row.id));
@@ -718,21 +824,28 @@ const handleEdit = async (values: FormValues) => {
             {user?.role === "admin" && (
               <>
                 <button
-                  onClick={() => handleExportStudents("csv")}
-                  className="inline-flex items-center gap-2 px-4 py-2 border border-border bg-background text-foreground text-sm font-medium rounded-lg hover:bg-muted transition-colors"
+                  onClick={() => void handleExportStudents("csv")}
+                  disabled={exporting !== null}
+                  className="inline-flex items-center gap-2 px-4 py-2 border border-border bg-background text-foreground text-sm font-medium rounded-lg hover:bg-muted transition-colors disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  <Download className="w-4 h-4" />
+                  {exporting === "csv" ? <LoaderCircle className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
                   Export CSV
                 </button>
                 <button
-                  onClick={() => handleExportStudents("xlsx")}
-                  className="inline-flex items-center gap-2 px-4 py-2 border border-border bg-background text-foreground text-sm font-medium rounded-lg hover:bg-muted transition-colors"
+                  onClick={() => void handleExportStudents("xlsx")}
+                  disabled={exporting !== null}
+                  className="inline-flex items-center gap-2 px-4 py-2 border border-border bg-background text-foreground text-sm font-medium rounded-lg hover:bg-muted transition-colors disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  <FileSpreadsheet className="w-4 h-4" />
+                  {exporting === "xlsx" ? <LoaderCircle className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}
                   Export Excel
                 </button>
                 <button
-                  onClick={() => setUploadOpen(true)}
+                  onClick={() => {
+                    setSelectedFile(null);
+                    setUploadErrors([]);
+                    setUploadSummary(null);
+                    setUploadOpen(true);
+                  }}
                   className="inline-flex items-center gap-2 px-4 py-2 border border-border bg-background text-foreground text-sm font-medium rounded-lg hover:bg-muted transition-colors"
                 >
                   <Upload className="w-4 h-4" />
@@ -759,7 +872,7 @@ const handleEdit = async (values: FormValues) => {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
               <input
                 type="search"
-                placeholder="Search students..."
+                placeholder="Search name, code, email or phone"
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
@@ -846,22 +959,32 @@ const handleEdit = async (values: FormValues) => {
 
         <div className="px-6">
           {isLoading ? (
-            <ListingSkeleton columns={columns.length} rows={paginatedData.length} />
+            <ListingSkeleton columns={columns.length} rows={itemsPerPage} />
           ) : (
             <DataTable
               columns={columns}
               data={paginatedData as unknown as Record<string, unknown>[]}
+              onView={handleViewClick}
               onEdit={statusFilter !== "trash" ? handleEditClick : undefined}
               onDelete={statusFilter !== "trash" ? handleDeleteClick : undefined}
               onRestore={statusFilter === "trash" ? handleRestoreClick : undefined}
               onPermanentDelete={statusFilter === "trash" ? handleDeleteClick : undefined}
+              emptyMessage={
+                debouncedSearch
+                  ? `No students match "${debouncedSearch}".`
+                  : statusFilter === "trash"
+                    ? "Trash is empty."
+                    : "No students found."
+              }
             />
           )}
         </div>
 
         <div className="px-6 py-4 border-t border-border flex items-center justify-between">
           <span className="text-sm text-muted-foreground">
-            Showing {filtered.length} of {pagination.total} students
+            {pagination.total === 0
+              ? "No students"
+              : `Showing ${firstRow}–${lastRow} of ${pagination.total} students`}
           </span>
           <Pagination currentPage={page} totalPages={totalPages} onPageChange={setPage} />
         </div>
@@ -876,6 +999,7 @@ const handleEdit = async (values: FormValues) => {
         submitLabel={
           codeSettingsLoading ? "Loading settings..." : "Add Student"
         }
+        isSubmitting={loading}
       />
       {addOpen && codeSettingsLoading && (
         <div className="fixed bottom-4 right-4 flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm text-muted-foreground shadow-md">
@@ -928,6 +1052,22 @@ const handleEdit = async (values: FormValues) => {
         variant="danger"
       />
 
+      <Modal isOpen={!!viewItem} onClose={() => setViewItem(null)} title="Student Details" size="lg">
+        {viewItem && (
+          <StudentDetails
+            student={viewItem}
+            onEdit={
+              statusFilter !== "trash"
+                ? () => {
+                    setEditItem(viewItem);
+                    setViewItem(null);
+                  }
+                : undefined
+            }
+          />
+        )}
+      </Modal>
+
       <Modal isOpen={uploadOpen} onClose={() => setUploadOpen(false)} title="Bulk Student Upload" size="lg">
         <div className="space-y-4">
           <div className="flex items-center justify-between rounded-lg border border-dashed border-border bg-muted/40 p-4">
@@ -937,7 +1077,7 @@ const handleEdit = async (values: FormValues) => {
               </div>
               <div>
                 <p className="text-sm font-medium text-foreground">Upload CSV or Excel file</p>
-                <p className="text-xs text-muted-foreground">Accepted: .csv, .xls, .xlsx</p>
+                <p className="text-xs text-muted-foreground">Accepted: .csv, .xls, .xlsx. The sample includes a sheet listing every class_section_id.</p>
               </div>
             </div>
             <button
@@ -1010,6 +1150,146 @@ const handleEdit = async (values: FormValues) => {
           </div>
         </div>
       </Modal>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Student view modal                                                  */
+/* ------------------------------------------------------------------ */
+
+function formatMetaValue(field: FieldDef, raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  const value = String(raw).trim();
+  if (!value) return "";
+
+  if (field.type === "select") {
+    return field.options?.find((option) => String(option.value) === value)?.label ?? value;
+  }
+
+  if (field.type === "date") {
+    // Plain "YYYY-MM-DD" is read as a local date so it never shifts by a day.
+    const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    const date = ymd ? new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3])) : new Date(value);
+    return Number.isNaN(date.getTime())
+      ? value
+      : date.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
+  }
+
+  return value;
+}
+
+function StudentDetails({ student, onEdit }: { student: Student; onEdit?: () => void }) {
+  const fullName = getFullName(student) || "Unnamed student";
+  const photo = getProfileImageUrl(
+    typeof student.meta?.profile_image === "string" ? student.meta.profile_image : null,
+  );
+  const initials =
+    `${student.first_name?.[0] ?? ""}${student.last_name?.[0] ?? ""}`.toUpperCase() || "?";
+  const isActive = student.status === "active";
+
+  // Only sections with at least one saved value are shown.
+  const groups = META_FIELD_GROUPS.map((group) => ({
+    section: group.section,
+    items: group.fields
+      .map((field) => ({ field, value: formatMetaValue(field, student.meta?.[field.key]) }))
+      .filter((item) => item.value),
+  })).filter((group) => group.items.length > 0);
+
+  return (
+    <div className="max-h-[70vh] space-y-5 overflow-y-auto pr-2 text-sm">
+      <div className="flex flex-col gap-4 rounded-xl border border-border bg-muted/40 p-4 sm:flex-row sm:items-center">
+        {photo ? (
+          <a href={photo} target="_blank" rel="noreferrer" title="Open full photo" className="shrink-0">
+            <img
+              src={photo}
+              alt={fullName}
+              className="h-20 w-20 rounded-full border-2 border-background object-cover shadow-md ring-2 ring-primary/30"
+            />
+          </a>
+        ) : (
+          <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full bg-primary text-xl font-semibold text-primary-foreground shadow-md">
+            {initials}
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-lg font-semibold text-foreground">{fullName}</h3>
+          <p className="text-muted-foreground">{student.student_code || "-"}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+              {getClassLabel(student)}
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${
+                isActive ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"
+              }`}
+            >
+              {student.status || "-"}
+            </span>
+          </div>
+        </div>
+
+        {onEdit && (
+          <button
+            type="button"
+            onClick={onEdit}
+            className="self-start rounded-lg border border-border bg-background px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted sm:self-center"
+          >
+            Edit
+          </button>
+        )}
+      </div>
+
+      <DetailSection title="Basic Information">
+        <DetailItem label="Email" value={student.email} />
+        <DetailItem label="Phone" value={student.phone} />
+        <DetailItem label="Class" value={getClassLabel(student)} />
+        <DetailItem
+          label="Admitted On"
+          value={
+            student.created_at
+              ? new Date(student.created_at).toLocaleDateString(undefined, {
+                  day: "2-digit",
+                  month: "short",
+                  year: "numeric",
+                })
+              : null
+          }
+        />
+      </DetailSection>
+
+      {groups.map((group) => (
+        <DetailSection key={group.section} title={group.section}>
+          {group.items.map(({ field, value }) => (
+            <DetailItem key={field.key} label={field.label} value={value} wide={field.type === "textarea"} />
+          ))}
+        </DetailSection>
+      ))}
+
+      {groups.length === 0 && (
+        <p className="rounded-lg border border-dashed border-border p-4 text-center text-muted-foreground">
+          No additional details saved for this student yet.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function DetailSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="rounded-xl border border-border bg-card p-4">
+      <h4 className="mb-3 text-sm font-semibold text-foreground">{title}</h4>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">{children}</div>
+    </section>
+  );
+}
+
+function DetailItem({ label, value, wide = false }: { label: string; value?: string | null; wide?: boolean }) {
+  return (
+    <div className={wide ? "md:col-span-2" : ""}>
+      <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="break-words rounded-lg bg-muted/40 px-3 py-2 font-medium text-foreground">{value || "-"}</p>
     </div>
   );
 }

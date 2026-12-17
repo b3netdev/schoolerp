@@ -3,6 +3,7 @@ import { StudentController, uploadStudentBulkFile } from "../controllers/student
 import { isAuthenticated } from "../middlewares/auth.middleware.js";
 import { withAcademicYearContext } from "../middlewares/academicYearContext.middleware.js";
 import { authorizeRoles } from "../middlewares/auth.middleware.js";
+import { studentPhotoUpload } from "../middlewares/studentPhotoUpload.middleware.js";
 
 const router = express.Router();
 
@@ -18,6 +19,12 @@ router.post("/update-student", StudentController.update);
 router.delete("/delete-student/:id", StudentController.delete);
 router.post("/restore-student/:id", StudentController.restore);
 router.delete("/permanent-delete-student/:id", StudentController.permanentDelete);
+router.post(
+  "/upload-photo",
+  authorizeRoles("admin", "teacher"),
+  studentPhotoUpload.handler,
+  StudentController.uploadPhoto,
+);
 router.post(
   "/bulk-upload",
   authorizeRoles("admin"),

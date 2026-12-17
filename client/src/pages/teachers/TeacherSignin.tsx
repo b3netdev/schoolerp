@@ -44,7 +44,6 @@ export default function TeacherSignin({
 
     try {
       setIsSubmitting(true);
-      console.log(teacherId, password, "DATA")
 
       const response = await api.post(`teacher/login`, { employee_code: teacherId, password: password })
       if (response?.data?.success == true) {

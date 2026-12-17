@@ -284,6 +284,7 @@ export class StudentModel {
     classId?: number,
     sectionId?: number,
     classSectionId?: number,
+    search?: string,
   ): Promise<StudentListResult> {
     const safePage = Number.isInteger(page) && page > 0 ? page : 1;
     const validLimits = [5, 10, 20];
@@ -312,6 +313,21 @@ export class StudentModel {
         values.push(String(sectionId));
         whereParts.push(`csr.section_id = $${values.length}`);
       }
+    }
+
+    const keyword = search?.trim();
+    if (keyword) {
+      // Escape LIKE wildcards so the text is matched literally.
+      values.push(`%${keyword.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`);
+      const p = `$${values.length}`;
+      whereParts.push(`(
+        s.student_code ILIKE ${p}
+        OR s.first_name ILIKE ${p}
+        OR s.last_name ILIKE ${p}
+        OR CONCAT_WS(' ', s.first_name, s.last_name) ILIKE ${p}
+        OR s.email ILIKE ${p}
+        OR s.phone ILIKE ${p}
+      )`);
     }
 
     const whereClause = whereParts.join(" AND ");
@@ -589,6 +605,18 @@ static async update(
     }
 
     return this.findById(restored[0].id);
+  }
+
+  /** Read one meta value for a student, including trashed students. */
+  static async getMetaValue(studentId: number, key: string): Promise<string | null> {
+    const row = await db
+      .table<StudentMetaRow>(metaTableName)
+      .where("student_id", "=", studentId)
+      .where("meta_key", "=", key)
+      .whereNull("deleted_at")
+      .first();
+
+    return row ? String(row.meta_value ?? "") : null;
   }
 
   static async hardDelete(id: number): Promise<boolean> {

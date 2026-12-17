@@ -5,8 +5,8 @@ import { useNavigate } from "react-router-dom";
 import useAuth from "../../hooks/useAuth"
 
 const AdminSignin = () => {
-  const [email, setEmail] = useState("tuhin@gmail.com");
-  const [password, setPassword] = useState("Tuhin1234");
+  const [email, setEmail] = useState("shyamol.ghosh@b3net.org");
+  const [password, setPassword] = useState("skyblue@151");
   const navigate = useNavigate()
   const { adminLogin, loading, error } = useAuth()
 

@@ -19,6 +19,7 @@ import {
   parseTeacherBulkRows,
   validateTeacherBulkRow,
 } from "../utils/teacherBulkUpload.js";
+import { teacherPhotoUpload } from "../middlewares/teacherPhotoUpload.middleware.js";
 
 export const uploadTeacherBulkFile = multer({
   storage: multer.memoryStorage(),
@@ -505,10 +506,11 @@ const buildUpdatePayload = (
         ? undefined
         : cleanString(data.emergency_contact_relation),
 
+    // An empty string is kept so the model can clear the stored photo.
     profile_image:
-      data.profile_image === undefined
-        ? undefined
-        : cleanString(data.profile_image),
+      typeof data.profile_image === "string"
+        ? data.profile_image.trim()
+        : undefined,
 
     remarks: data.remarks === undefined ? undefined : cleanString(data.remarks),
   };
@@ -837,6 +839,16 @@ export class TeacherController {
           return next(new AppError("Teacher not found", 404));
         }
 
+        // Clean up the old uploaded photo when it was replaced or removed.
+        const previousPhoto = existingTeacher.profile_image;
+        if (
+          updatePayload.profile_image !== undefined &&
+          previousPhoto &&
+          previousPhoto !== updatePayload.profile_image
+        ) {
+          await teacherPhotoUpload.deleteStored(previousPhoto);
+        }
+
         return res.status(200).json({
           success: true,
           message: "Teacher updated successfully",
@@ -910,15 +922,31 @@ export class TeacherController {
         return next(new AppError("Invalid teacher ID", 400));
       }
 
+      const existing = await TeacherModel.getProfileImage(id);
       const deleted = await TeacherModel.hardDelete(id);
 
       if (!deleted) {
         return next(new AppError("Teacher not found or already deleted", 404));
       }
 
+      await teacherPhotoUpload.deleteStored(existing);
+
       return res.status(200).json({
         success: true,
         message: "Teacher permanently deleted successfully",
+      });
+    },
+  );
+
+  static uploadPhoto = catchAsync(
+    async (req: Request, res: Response, next: NextFunction) => {
+      if (!req.file) {
+        return next(new AppError("Please choose a photo to upload.", 400));
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: { path: `${teacherPhotoUpload.publicPrefix}${req.file.filename}` },
       });
     },
   );

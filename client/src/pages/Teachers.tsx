@@ -54,6 +54,9 @@ import {
 } from "@/components/common/StatusTabs";
 
 import { ListingSkeleton } from "@/components/tables/ListingSkeleton";
+import { PhotoUploadField } from "@/components/common/PhotoUploadField";
+import { getProfileImageUrl } from "@/lib/profileImage";
+import api from "@/lib/api";
 
 import {
   Select,
@@ -67,7 +70,20 @@ import {
 type TeacherTableRow = Teacher & {
   full_name: string;
   initials: string;
+  avatar_url?: string;
 };
+
+async function uploadTeacherPhoto(file: File): Promise<string | null> {
+  try {
+    const body = new FormData();
+    body.append("photo", file);
+    const response = await api.post("/teacher/upload-photo", body);
+    return typeof response.data?.data?.path === "string" ? response.data.data.path : null;
+  } catch {
+    // The API client already shows an error toast.
+    return null;
+  }
+}
 
 type StatusFilter =
   | "all"
@@ -135,6 +151,7 @@ type TeacherFormValues = {
   emergency_contact_phone: string;
   emergency_contact_relation: string;
 
+  profile_image: string;
   remarks: string;
 };
 
@@ -343,6 +360,7 @@ const emptyTeacherFormValues: TeacherFormValues =
     emergency_contact_phone: "",
     emergency_contact_relation: "",
 
+    profile_image: "",
     remarks: "",
   };
 
@@ -958,6 +976,11 @@ function teacherToInitialValues(
         teacher.emergency_contact_relation,
       ),
 
+    profile_image:
+      safeValue(
+        teacher.profile_image,
+      ),
+
     remarks:
       safeValue(
         teacher.remarks,
@@ -1116,6 +1139,11 @@ function buildTeacherPayload(
 
       emergency_contact_relation:
         values.emergency_contact_relation
+          ?.trim() ||
+        undefined,
+
+      profile_image:
+        values.profile_image
           ?.trim() ||
         undefined,
 
@@ -1342,6 +1370,11 @@ function TeacherFormModal({
   const [
     submitting,
     setSubmitting,
+  ] = useState(false);
+
+  const [
+    photoUploading,
+    setPhotoUploading,
   ] = useState(false);
 
   const [
@@ -1709,6 +1742,11 @@ function TeacherFormModal({
     ) => {
       event.preventDefault();
 
+      // Wait for the photo upload to finish before saving.
+      if (photoUploading) {
+        return;
+      }
+
       setSubmitCount(
         (prev) => prev + 1,
       );
@@ -1890,6 +1928,32 @@ function TeacherFormModal({
               </h4>
 
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <PhotoUploadField
+                    value={
+                      values.profile_image
+                    }
+                    onChange={(path) =>
+                      setValues(
+                        (prev) => ({
+                          ...prev,
+                          profile_image:
+                            path,
+                        }),
+                      )
+                    }
+                    upload={
+                      uploadTeacherPhoto
+                    }
+                    onUploadingChange={
+                      setPhotoUploading
+                    }
+                    disabled={
+                      submitting
+                    }
+                  />
+                </div>
+
                 <FieldWrapper
                   label="First Name"
                   required
@@ -3232,6 +3296,7 @@ function TeacherFormModal({
             type="submit"
             disabled={
               submitting ||
+              photoUploading ||
               settingsLoading ||
               Boolean(
                 settingsError,
@@ -3244,7 +3309,9 @@ function TeacherFormModal({
           >
             {submitting
               ? "Saving..."
-              : employeeCodeStatus.state ===
+              : photoUploading
+                ? "Uploading photo..."
+                : employeeCodeStatus.state ===
                   "checking"
                 ? "Checking..."
                 : submitLabel}
@@ -3645,6 +3712,11 @@ export default function Teachers() {
               teacher.first_name,
               teacher.last_name!,
             ),
+
+          avatar_url:
+            getProfileImageUrl(
+              teacher.profile_image,
+            ),
         }),
       );
     }, [teachers]);
@@ -3778,6 +3850,10 @@ export default function Teachers() {
         ...buildTeacherPayload(
           values,
         ),
+
+        // Sent even when empty so removing the photo clears it.
+        profile_image:
+          values.profile_image.trim(),
       };
 
       const result =
@@ -4293,12 +4369,34 @@ export default function Teachers() {
           <div className="max-h-[70vh] overflow-y-auto pr-2">
             <div className="mb-5 rounded-xl border border-border bg-muted/40 p-4">
               <div className="flex items-center gap-4">
-                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary font-semibold text-primary-foreground">
-                  {makeInitials(
-                    viewItem.first_name,
-                    viewItem.last_name!,
-                  )}
-                </div>
+                {viewItem.profile_image ? (
+                  <a
+                    href={getProfileImageUrl(
+                      viewItem.profile_image,
+                    )}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="Open full photo"
+                    className="shrink-0"
+                  >
+                    <img
+                      src={getProfileImageUrl(
+                        viewItem.profile_image,
+                      )}
+                      alt={getFullName(
+                        viewItem,
+                      )}
+                      className="h-20 w-20 rounded-full border-2 border-background object-cover shadow-md ring-2 ring-primary/30"
+                    />
+                  </a>
+                ) : (
+                  <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full bg-primary text-xl font-semibold text-primary-foreground shadow-md">
+                    {makeInitials(
+                      viewItem.first_name,
+                      viewItem.last_name!,
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <h3 className="text-lg font-semibold text-foreground">

@@ -738,10 +738,10 @@ export class TeacherModel {
             ),
 
           profile_image =
-            COALESCE(
-              $33,
-              profile_image
-            ),
+            CASE
+              WHEN $33::text = '' THEN NULL
+              ELSE COALESCE($33, profile_image)
+            END,
 
           remarks =
             COALESCE(
@@ -950,6 +950,15 @@ export class TeacherModel {
   /**
    * PERMANENT DELETE
    */
+  /** Stored photo path, including trashed teachers. */
+  static async getProfileImage(id: number): Promise<string | null> {
+    const result = await query<{ profile_image: string | null }>(
+      `SELECT profile_image FROM ${tableName} WHERE id = $1 LIMIT 1`,
+      [id],
+    );
+    return result.rows[0]?.profile_image ?? null;
+  }
+
   static async hardDelete(
     id: number,
   ): Promise<boolean> {

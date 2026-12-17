@@ -142,6 +142,7 @@ export function DataTable({
                     >
                       <div className="flex items-center gap-3">
                         <Avatar
+                          src={typeof row.avatar_url === "string" && row.avatar_url ? row.avatar_url : undefined}
                           initials={initials}
                           name={name}
                           size="sm"

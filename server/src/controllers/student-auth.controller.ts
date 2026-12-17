@@ -95,6 +95,8 @@ export const studentLogin = catchAsync(
 
     await setAuthCookies(res, student.id, student.student_code);
 
+    const profileImage = await StudentModel.getMetaValue(student.id, "profile_image");
+
     res.status(200).json({
       success: true,
       message: "Logged in successfully",
@@ -105,6 +107,7 @@ export const studentLogin = catchAsync(
         last_name: student.last_name,
         email: student.email,
         phone: student.phone,
+        profile_image: profileImage || null,
       },
     });
   },

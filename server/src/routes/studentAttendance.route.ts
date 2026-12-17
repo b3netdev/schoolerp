@@ -17,6 +17,11 @@ router.post(
 );
 
 router.get(
+  "/summary",
+  StudentAttendanceController.getSummary,
+);
+
+router.get(
   "/class/:classSectionId",
   StudentAttendanceController.getClassAttendance,
 );

@@ -43,12 +43,19 @@ export function MainLayout() {
     }
 
   };
+  const lastSegment = location.pathname.split("/").filter(Boolean).pop() ?? "";
   const title =
     pageTitles[location.pathname] ||
-    "EduSyncOne";
+    pageTitles[`/${lastSegment}`] ||
+    (lastSegment
+      ? lastSegment
+          .split("-")
+          .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+          .join(" ")
+      : "EduSyncOne");
 
   return (
-    <div className="h-screen bg-background flex overflow-hidden">
+    <div className="h-screen bg-[#c9cde8] flex overflow-hidden">
       <Sidebar
         isOpen={sidebarOpen}
         onClose={() =>

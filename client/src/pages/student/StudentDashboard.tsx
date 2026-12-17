@@ -3,6 +3,7 @@ import { Navigate } from "react-router-dom";
 import { useAppSelector } from "../../../redux/hooks";
 import useStudentAuth from "@/hooks/useStudentAuth";
 import LoadingPage from "@/components/common/Loading";
+import { getProfileImageUrl } from "@/lib/profileImage";
 
 /**
  * Self-contained guard: the student portal uses its own cookies
@@ -39,15 +40,39 @@ export default function StudentDashboard() {
     return <Navigate to="/student-portal/signin" replace />;
   }
 
+  const photoUrl = getProfileImageUrl(student.profile_image);
+  const fullName = [student.first_name, student.last_name].filter(Boolean).join(" ");
+  const initials =
+    `${student.first_name?.[0] ?? ""}${student.last_name?.[0] ?? ""}`.toUpperCase() || "?";
+
   return (
     <div className="min-h-screen bg-background p-8">
       <div className="mx-auto max-w-2xl rounded-xl border border-border bg-card p-6">
-        <h1 className="text-2xl font-bold text-foreground">
-          Welcome, {student.first_name}
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Student Code: {student.student_code}
-        </p>
+        <div className="flex flex-col items-center gap-4 text-center sm:flex-row sm:text-left">
+          {photoUrl ? (
+            <img
+              src={photoUrl}
+              alt={fullName}
+              className="h-24 w-24 shrink-0 rounded-full border-4 border-background object-cover shadow-md ring-2 ring-primary/30"
+            />
+          ) : (
+            <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-full bg-primary text-2xl font-semibold text-primary-foreground shadow-md">
+              {initials}
+            </div>
+          )}
+
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold text-foreground">
+              Welcome, {student.first_name}
+            </h1>
+            {fullName !== student.first_name && (
+              <p className="mt-0.5 text-sm font-medium text-foreground/80">{fullName}</p>
+            )}
+            <p className="mt-1 text-sm text-muted-foreground">
+              Student Code: {student.student_code}
+            </p>
+          </div>
+        </div>
 
         <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="rounded-lg border border-border bg-muted/30 p-4">

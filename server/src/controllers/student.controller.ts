@@ -11,6 +11,7 @@ import {
 import { SettingsModel } from "../models/settings.model.js";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
+import { studentPhotoUpload } from "../middlewares/studentPhotoUpload.middleware.js";
 import {
   parseStudentBulkRows,
   validateStudentBulkRow,
@@ -241,6 +242,10 @@ export class StudentController {
       const sectionId = Number.isInteger(sectionIdValue) && sectionIdValue > 0 ? sectionIdValue : undefined;
       const classSectionId = Number.isInteger(classSectionIdValue) && classSectionIdValue > 0 ? classSectionIdValue : undefined;
 
+      const searchParam = req.query.search;
+      const search = (Array.isArray(searchParam) ? searchParam[0] : searchParam);
+      const searchText = typeof search === "string" ? search.trim().slice(0, 100) : "";
+
       const result = await StudentModel.findByStatus(
         status,
         page,
@@ -248,6 +253,7 @@ export class StudentController {
         classId,
         sectionId,
         classSectionId,
+        searchText || undefined,
       );
 
       res.status(200).json({
@@ -475,10 +481,17 @@ export class StudentController {
       };
 
       try {
+        const previousPhoto = existingStudent.meta?.profile_image;
         const student = await StudentModel.update(id, updateData);
 
         if (!student) {
           return next(new AppError("Student not found", 404));
+        }
+
+        // Clean up the old uploaded photo when it was replaced or removed.
+        const nextPhoto = updateData.meta?.profile_image;
+        if (nextPhoto !== undefined && typeof previousPhoto === "string" && previousPhoto !== nextPhoto) {
+          await studentPhotoUpload.deleteStored(previousPhoto);
         }
 
         res.status(200).json({
@@ -544,6 +557,20 @@ export class StudentController {
     },
   );
 
+  /** Upload a student photo (multipart field "photo"). Returns the stored path to save in meta.profile_image. */
+  static uploadPhoto = catchAsync(
+    async (req: Request, res: Response, next: NextFunction) => {
+      if (!req.file) {
+        return next(new AppError("Please choose a photo to upload.", 400));
+      }
+
+      res.status(200).json({
+        success: true,
+        data: { path: `${studentPhotoUpload.publicPrefix}${req.file.filename}` },
+      });
+    },
+  );
+
   static permanentDelete = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
       const id = Number(req.params.id);
@@ -552,11 +579,14 @@ export class StudentController {
         return next(new AppError("Invalid student ID", 400));
       }
 
+      const photo = await StudentModel.getMetaValue(id, "profile_image");
       const deleted = await StudentModel.hardDelete(id);
 
       if (!deleted) {
         return next(new AppError("Student not found or already deleted", 404));
       }
+
+      await studentPhotoUpload.deleteStored(photo);
 
       res.status(200).json({
         success: true,

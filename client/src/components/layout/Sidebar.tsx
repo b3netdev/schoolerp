@@ -1,27 +1,30 @@
+import { useEffect } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
-  LayoutDashboard,
-  Users,
-  GraduationCap,
-  BookOpen,
-  ClipboardCheck,
-  CreditCard,
-  FileText,
-  Calendar,
-  Bell,
-  Settings,
-  X,
-  School,
-  ClipboardList,
-  FileDown,
-  LibraryBig,
+  Award,
   BookOpenCheck,
-  BookMinus,
-  PenOff,
+  CalendarClock,
+  CalendarRange,
+  ClipboardCheck,
+  ClipboardList,
+  GitBranch,
+  GraduationCap,
+  Layers,
+  LayoutDashboard,
+  LibraryBig,
+  Megaphone,
+  PenLine,
+  School,
+  Settings,
+  Tags,
+  Users,
+  X,
   type LucideIcon,
 } from "lucide-react";
 
-import { useAppSelector } from "../../../redux/hooks";
+import { useAppDispatch, useAppSelector } from "../../../redux/hooks";
+import { setSettings } from "../../../redux/slicers/settingsSlicer";
+import api from "@/lib/api";
 import { Avatar } from "@/components/common/Avatar";
 import { getProfileImageUrl } from "@/lib/profileImage";
 
@@ -39,280 +42,237 @@ interface NavItem {
   roles: UserRole[];
 }
 
-const mainNav: NavItem[] = [
-  {
-    path: "dashboard",
-    icon: LayoutDashboard,
-    label: "Dashboard",
-    roles: ["admin", "teacher", "student"],
-  },
-  {
-    path: "academic-sessions",
-    icon: BookOpen,
-    label: "Academic Session",
-    roles: ["admin"],
-  },
-  {
-    path: "students",
-    icon: GraduationCap,
-    label: "Students",
-    roles: ["admin"],
-  },
-  {
-    path: "teachers",
-    icon: Users,
-    label: "Teachers",
-    roles: ["admin"],
-  },
-  {
-    path: "myroutine",
-    icon: Calendar,
-    label: "My Routine",
-    roles: ["teacher"],
-  },
-  // {
-  //   path: "section",
-  //   icon: BookOpen,
-  //   label: "Section",
-  //   roles: ["admin"],
-  // },
-  // {
-  //   path: "class-section-relation",
-  //   icon: BookOpen,
-  //   label: "Class Section Relation",
-  //   roles: ["admin"],
-  // },
-  {
-    path: "classes",
-    icon: BookOpen,
-    label: "Classes",
-    roles: ["admin"],
-  },
-  {
-    path: "subjects",
-    icon: LibraryBig,
-    label: "Subjects",
-    roles: ["admin", "teacher", "student"],
-  },
-  {
-    path: "subject-types",
-    icon: LibraryBig,
-    label: "Subject Types",
-    roles: ["admin"],
-  },
+interface NavGroup {
+  title: string;
+  items: NavItem[];
+}
 
+const navGroups: NavGroup[] = [
   {
-    path: "marks-entry",
-    icon: PenOff,
-    label: "Marks Entry",
-    roles: ["teacher","admin"],
+    title: "Overview",
+    items: [
+      { path: "dashboard", icon: LayoutDashboard, label: "Dashboard", roles: ["admin", "teacher", "student"] },
+    ],
   },
   {
-    path: "grades",
-    icon: BookMinus,
-    label: "Grades",
-    roles: ["admin"],
+    title: "People",
+    items: [
+      { path: "students", icon: GraduationCap, label: "Students", roles: ["admin"] },
+      { path: "teachers", icon: Users, label: "Teachers", roles: ["admin"] },
+    ],
   },
   {
-    path: "streams",
-    icon: LibraryBig,
-    label: "Streams",
-    roles: ["admin"],
+    title: "Academics",
+    items: [
+      { path: "academic-sessions", icon: CalendarRange, label: "Academic Session", roles: ["admin"] },
+      { path: "classes", icon: Layers, label: "Classes", roles: ["admin"] },
+      { path: "subjects", icon: LibraryBig, label: "Subjects", roles: ["admin", "teacher", "student"] },
+      { path: "subject-types", icon: Tags, label: "Subject Types", roles: ["admin"] },
+      { path: "streams", icon: GitBranch, label: "Streams", roles: ["admin"] },
+      { path: "timetable", icon: CalendarClock, label: "Timetable", roles: ["admin"] },
+      { path: "myroutine", icon: CalendarClock, label: "My Routine", roles: ["teacher"] },
+      { path: "attendance", icon: ClipboardCheck, label: "Attendance", roles: ["admin", "teacher"] },
+    ],
   },
   {
-    path: "attendance",
-    icon: ClipboardCheck,
-    label: "Attendance",
-    roles: ["admin", "teacher"],
+    title: "Exams & Results",
+    items: [
+      { path: "exam", icon: BookOpenCheck, label: "Exam", roles: ["admin"] },
+      { path: "exam-assign", icon: ClipboardList, label: "Exam Assign", roles: ["admin"] },
+      { path: "marks-entry", icon: PenLine, label: "Marks Entry", roles: ["teacher", "admin"] },
+      { path: "grades", icon: Award, label: "Grades", roles: ["admin"] },
+    ],
   },
   {
-    path: "exam",
-    icon: BookOpenCheck,
-    label: "Exam",
-    roles: ["admin"],
-  },
-  {
-    path: "exam-assign",
-    icon: BookOpenCheck,
-    label: "Exam Assign",
-    roles: ["admin"],
-  },
-  // {
-  //   path: "fees",
-  //   icon: CreditCard,
-  //   label: "Fees",
-  //   roles: ["admin"],
-  // },
-  // {
-  //   path: "exams",
-  //   icon: FileText,
-  //   label: "Results",
-  //   roles: ["admin", "teacher"],
-  // },
-  // {
-  //   path: "marks-entry",
-  //   icon: ClipboardList,
-  //   label: "Marks Entry",
-  //   roles: ["admin", "teacher"],
-  // },
-  // {
-  //   path: "marksheet",
-  //   icon: FileDown,
-  //   label: "Marksheet",
-  //   roles: ["admin", "teacher", "student"],
-  // },
-  {
-    path: "timetable",
-    icon: Calendar,
-    label: "Timetable",
-    roles: ["admin"],
+    title: "Administration",
+    items: [
+      { path: "notices", icon: Megaphone, label: "Notice Board", roles: ["admin", "teacher", "student"] },
+      { path: "settings", icon: Settings, label: "Settings", roles: ["admin"] },
+    ],
   },
 ];
 
-const adminNav: NavItem[] = [
-  {
-    path: "notices",
-    icon: Bell,
-    label: "Notice Board",
-    roles: ["admin", "teacher", "student"],
-  },
-  {
-    path: "settings",
-    icon: Settings,
-    label: "Settings",
-    roles: ["admin"],
-  },
-];
+function NavLink({
+  item,
+  basePath,
+  active,
+  onClick,
+}: {
+  item: NavItem;
+  basePath: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  const Icon = item.icon;
+
+  return (
+    <li>
+      <Link
+        to={`${basePath}/${item.path}`}
+        onClick={onClick}
+        aria-current={active ? "page" : undefined}
+        className={`group relative flex items-center gap-3 rounded-xl px-2.5 py-2 text-[13px] font-medium transition-all duration-150 ${
+          active
+            ? "bg-white/20 text-white shadow-sm shadow-black/5"
+            : "text-indigo-100/85 hover:bg-white/10 hover:text-white"
+        }`}
+      >
+        {active && (
+          <span className="absolute -left-3 top-1/2 h-5 w-1 -translate-y-1/2 rounded-r-full bg-white" />
+        )}
+        <span
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+            active
+              ? "bg-white text-[#1a1d70] shadow-sm"
+              : "bg-white/10 text-indigo-50 group-hover:bg-white/20 group-hover:text-white"
+          }`}
+        >
+          <Icon className="h-[15px] w-[15px]" />
+        </span>
+        <span className="truncate">{item.label}</span>
+      </Link>
+    </li>
+  );
+}
 
 export function Sidebar({ isOpen, onClose }: SidebarProps) {
   const location = useLocation();
 
   const { user } = useAppSelector((state) => state.auth);
+  const dispatch = useAppDispatch();
+  const settings = useAppSelector((state) => state.settings.settings);
+  const logoSrc = getProfileImageUrl(
+    settings.find((setting) => setting.key === "school_logo")?.value,
+  );
+
+  // Settings are normally loaded by the Settings page; load them here too so the logo shows everywhere.
+  useEffect(() => {
+    if (settings.length > 0) return;
+    let cancelled = false;
+    api
+      .get("/settings", { skipErrorToast: true })
+      .then((response) => {
+        if (!cancelled && response.data?.success && Array.isArray(response.data.data)) {
+          dispatch(setSettings(response.data.data));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // Only on first mount; later changes come through the store.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const role: UserRole = user?.role || "student";
   const profileImageSrc = getProfileImageUrl(user?.profile_image);
-
+  const displayName = user?.name || "User";
 
   const basePath = `/${role}`;
 
-  const isActive = (path: string) => {
-    return location.pathname === `${basePath}/${path}`;
-  };
+  const isActive = (path: string) =>
+    location.pathname === `${basePath}/${path}` ||
+    location.pathname.startsWith(`${basePath}/${path}/`);
 
-  const filteredMainNav = mainNav.filter((item) =>
-    item.roles.includes(role)
-  );
-
-  const filteredAdminNav = adminNav.filter((item) =>
-    item.roles.includes(role)
-  );
-
-  const NavLink = ({ item }: { item: NavItem }) => {
-    const active = isActive(item.path);
-
-    return (
-      <li>
-        <Link
-          to={`${basePath}/${item.path}`}
-          onClick={onClose}
-          className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 ${active
-            ? "bg-sidebar-primary text-sidebar-primary-foreground shadow-sm"
-            : "text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground"
-            }`}
-        >
-          <item.icon className="w-4 h-4 shrink-0" />
-          {item.label}
-        </Link>
-      </li>
-    );
-  };
+  const groups = navGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => item.roles.includes(role)),
+    }))
+    .filter((group) => group.items.length > 0);
 
   return (
     <>
       {isOpen && (
         <div
-          className="fixed inset-0 bg-black/50 z-20 lg:hidden"
+          className="fixed inset-0 z-20 bg-black/50 backdrop-blur-[2px] lg:hidden"
           onClick={onClose}
         />
       )}
 
       <aside
-        className={`fixed top-0 left-0 h-full w-64 bg-sidebar z-30 flex flex-col transition-transform duration-300 lg:translate-x-0 lg:static lg:z-auto ${isOpen ? "translate-x-0" : "-translate-x-full"
-          }`}
+        className={`fixed left-0 top-0 z-30 flex h-full w-64 flex-col bg-gradient-to-b from-[#10124f] to-[#07082e] text-white shadow-xl shadow-indigo-900/10 transition-transform duration-300 lg:static lg:z-auto lg:translate-x-0 ${
+          isOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
       >
         {/* Logo */}
-        <div className="flex items-center justify-between px-5 py-5 border-b border-sidebar-border">
+        <div className="flex h-16 items-center justify-between border-b border-white/10 px-5">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-              <School className="w-4 h-4 text-white" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-md shadow-indigo-900/20">
+              {logoSrc ? (
+                <img src={logoSrc} alt="School logo" className="h-full w-full object-contain p-0.5" />
+              ) : (
+                <School className="h-[18px] w-[18px] text-[#1a1d70]" />
+              )}
             </div>
 
             <div>
-              <span className="text-sidebar-foreground font-bold text-base">
-                EduSyncOne
+              <span className="block text-[15px] font-bold leading-tight tracking-tight text-white">
+                EduSync<span className="bg-gradient-to-r text-orange-200">One</span>
               </span>
-
-              <p className="text-sidebar-foreground/50 text-xs">
-                School ERP
-              </p>
+              <p className="text-[11px] font-medium text-indigo-100/70">School ERP</p>
             </div>
           </div>
 
           <button
             onClick={onClose}
-            className="lg:hidden w-7 h-7 flex items-center justify-center rounded-md text-sidebar-foreground/60 hover:text-sidebar-foreground hover:bg-sidebar-accent"
+            aria-label="Close menu"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-indigo-100 ring-1 ring-white/20 transition hover:bg-white/15 hover:text-white lg:hidden"
           >
-            <X className="w-4 h-4" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 px-3 py-4 overflow-y-auto sidebar-scrollbar">
-          <p className="px-3 mb-2 text-xs font-semibold text-sidebar-foreground/40 uppercase tracking-widest">
-            Main Menu
-          </p>
-
-          <ul className="space-y-1">
-            {filteredMainNav.map((item) => (
-              <NavLink key={item.path} item={item} />
-            ))}
-          </ul>
-
-          {filteredAdminNav.length > 0 && (
-            <>
-              <p className="px-3 mt-5 mb-2 text-xs font-semibold text-sidebar-foreground/40 uppercase tracking-widest">
-                Administration
+        <nav className="sidebar-scrollbar flex-1 overflow-y-auto px-3 py-4 [scrollbar-color:rgba(255,255,255,0.25)_transparent] [scrollbar-width:thin]">
+          {groups.map((group, index) => (
+            <div key={group.title} className={index > 0 ? "mt-5" : ""}>
+              <p className="mb-1.5 flex items-center gap-2 px-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-indigo-100/60">
+                {group.title}
+                <span className="h-px flex-1 bg-gradient-to-r from-white/20 to-transparent" />
               </p>
 
-              <ul className="space-y-1">
-                {filteredAdminNav.map((item) => (
-                  <NavLink key={item.path} item={item} />
+              <ul className="space-y-0.5">
+                {group.items.map((item) => (
+                  <NavLink
+                    key={item.path}
+                    item={item}
+                    basePath={basePath}
+                    active={isActive(item.path)}
+                    onClick={onClose}
+                  />
                 ))}
               </ul>
-            </>
-          )}
+            </div>
+          ))}
         </nav>
 
         {/* Footer */}
-        <div className="px-5 py-4 border-t border-sidebar-border">
-          <div className="flex items-center gap-3">
-            <Avatar
-              src={profileImageSrc}
-              initials={user?.name?.[0]?.toUpperCase() || "U"}
-              name={user?.name || "User"}
-              size="sm"
-            />
+        <div className="p-3">
+          <Link
+            to={`${basePath}/profile`}
+            onClick={onClose}
+            className="flex items-center gap-3 rounded-xl border border-white/15 bg-white/10 p-2.5 transition hover:bg-white/15"
+          >
+            <span className="relative shrink-0">
+              <Avatar
+                src={profileImageSrc}
+                initials={displayName[0]?.toUpperCase() || "U"}
+                name={displayName}
+                size="md"
+              />
+              <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-[#0b0d3d]" />
+            </span>
 
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-sidebar-foreground truncate">
-                {user?.name || "User"}
-              </p>
-
-              <p className="text-xs text-sidebar-foreground/50 truncate capitalize">
-                {role}
-              </p>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold text-white">{displayName}</p>
+              <p className="truncate text-[11px] capitalize text-indigo-100/70">{role} account</p>
             </div>
-          </div>
+
+            <span className="rounded-md bg-orange-400 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+              Profile
+            </span>
+          </Link>
         </div>
       </aside>
     </>

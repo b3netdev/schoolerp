@@ -1,6 +1,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
@@ -17,6 +18,10 @@ import {
   Bell,
   Save,
   MonitorCog,
+  ImagePlus,
+  Trash2,
+  Loader2,
+  School,
 } from "lucide-react";
 
 import {
@@ -28,6 +33,26 @@ import {
 } from "@/components/ui/select";
 
 import useSettings from "@/hooks/useSettngs";
+import api from "@/lib/api";
+import { getProfileImageUrl } from "@/lib/profileImage";
+import { useAppDispatch } from "../../redux/hooks";
+import {
+  updateSettings as updateSettingsInStore,
+  type Setting,
+} from "../../redux/slicers/settingsSlicer";
+
+const SCHOOL_LOGO_KEY = "school_logo";
+const LOGO_MAX_BYTES = 2 * 1024 * 1024;
+const LOGO_TYPES = ["image/png", "image/jpeg", "image/webp"];
+
+const toStoreSetting = (setting: {
+  id?: number;
+  name: string;
+  setting_group: string;
+  key?: string;
+  type: string;
+  value?: string | null;
+}): Setting => ({ ...setting, value: String(setting.value ?? "") });
 
 type SettingGroup = "general" | "users" | "students" | "security" | "notifications" | "system";
 
@@ -372,6 +397,60 @@ const Settings = () => {
 
   const [dbKeys, setDbKeys] = useState<DbKeyState>(createDefaultDbKeys());
 
+  const dispatch = useAppDispatch();
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const [logoPath, setLogoPath] = useState("");
+  const [logoError, setLogoError] = useState("");
+  const [logoBusy, setLogoBusy] = useState<"upload" | "remove" | null>(null);
+  const logoSrc = getProfileImageUrl(logoPath);
+
+  const handleLogoSelected = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    if (!LOGO_TYPES.includes(file.type)) {
+      setLogoError("Please choose a PNG, JPG or WEBP image.");
+      return;
+    }
+    if (file.size > LOGO_MAX_BYTES) {
+      setLogoError("Logo must be 2 MB or smaller.");
+      return;
+    }
+
+    setLogoError("");
+    setLogoBusy("upload");
+    try {
+      const body = new FormData();
+      body.append("logo", file);
+      const response = await api.post("/settings/logo", body);
+      const setting = response.data?.data as SettingResponse | undefined;
+      if (setting) {
+        setLogoPath(String(setting.value ?? ""));
+        dispatch(updateSettingsInStore(toStoreSetting(setting)));
+      }
+    } catch {
+      // The API client already shows an error toast.
+    } finally {
+      setLogoBusy(null);
+    }
+  };
+
+  const handleLogoRemove = async () => {
+    setLogoError("");
+    setLogoBusy("remove");
+    try {
+      const response = await api.delete("/settings/logo");
+      const setting = response.data?.data as SettingResponse | undefined;
+      setLogoPath("");
+      if (setting) dispatch(updateSettingsInStore(toStoreSetting(setting)));
+    } catch {
+      // The API client already shows an error toast.
+    } finally {
+      setLogoBusy(null);
+    }
+  };
+
   const activeFields = settingsFields.filter(
     (field) => field.setting_group === activeTab
   );
@@ -393,6 +472,11 @@ const Settings = () => {
       setFormData(patchedData.formData);
       setInitialFormData(patchedData.formData);
       setDbKeys(patchedData.dbKeys);
+      setLogoPath(
+        String(
+          safeSettings.find((setting) => setting.key === SCHOOL_LOGO_KEY)?.value ?? ""
+        )
+      );
     };
 
     fetchSettings();
@@ -626,6 +710,71 @@ const Settings = () => {
                 </span>
               )}
             </div>
+
+            {activeTab === "general" && (
+              <div className="mb-6 rounded-xl border border-dashed border-border bg-muted/30 p-4">
+                <p className="mb-3 text-sm font-medium text-foreground">School Logo</p>
+
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+                  <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-border bg-white shadow-sm">
+                    {logoSrc ? (
+                      <img src={logoSrc} alt="School logo" className="h-full w-full object-contain p-2" />
+                    ) : (
+                      <School className="h-9 w-9 text-muted-foreground/50" />
+                    )}
+                  </div>
+
+                  <div className="min-w-0">
+                    <p className="text-sm text-muted-foreground">
+                      Shown in the sidebar. PNG, JPG or WEBP, up to 2 MB. A square image works best.
+                    </p>
+
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <input
+                        ref={logoInputRef}
+                        type="file"
+                        accept={LOGO_TYPES.join(",")}
+                        className="hidden"
+                        onChange={handleLogoSelected}
+                        data-testid="school-logo-input"
+                      />
+
+                      <button
+                        type="button"
+                        disabled={logoBusy !== null}
+                        onClick={() => logoInputRef.current?.click()}
+                        className="inline-flex items-center gap-2 rounded-lg bg-primary px-3.5 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {logoBusy === "upload" ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <ImagePlus className="h-4 w-4" />
+                        )}
+                        {logoBusy === "upload" ? "Uploading..." : logoPath ? "Change logo" : "Upload logo"}
+                      </button>
+
+                      {logoPath && (
+                        <button
+                          type="button"
+                          disabled={logoBusy !== null}
+                          onClick={handleLogoRemove}
+                          className="inline-flex items-center gap-2 rounded-lg bg-muted px-3.5 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {logoBusy === "remove" ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-4 w-4" />
+                          )}
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    {logoError && <p className="mt-2 text-xs text-red-600">{logoError}</p>}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {activeFields.map((field) => renderField(field))}

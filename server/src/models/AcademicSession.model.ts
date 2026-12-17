@@ -74,19 +74,53 @@ export class AcademicSessionModel {
         return result.rows[0];
     }
 
+    /** Columns an update may touch; anything else in the payload is ignored. */
+    private static readonly UPDATABLE_FIELDS = [
+        "name",
+        "start_date",
+        "end_date",
+        "status",
+        "description",
+        "default_session",
+    ] as const;
+
     static async update(id: number, payload: Partial<AcademicSessionPayload>): Promise<AcademicSession | null> {
-        const fields = Object.keys(payload);
-        const values = Object.values(payload);
-        const setString = fields.map((field, index) => `${field} = $${index + 1}`).join(', ');
+        const entries = AcademicSessionModel.UPDATABLE_FIELDS
+            .filter((field) => payload[field] !== undefined)
+            .map((field) => [field, payload[field]] as const);
+
+        if (entries.length === 0) {
+            return this.findById(id);
+        }
+
+        const setString = entries.map(([field], index) => `${field} = $${index + 1}`).join(", ");
         const result = await db.query<AcademicSession>(
-            `UPDATE ${tableName} SET ${setString} WHERE id = $${fields.length + 1} AND deleted_at IS NULL RETURNING *`,
-            [...values, id]
+            `UPDATE ${tableName}
+                SET ${setString}, updated_at = CURRENT_TIMESTAMP
+              WHERE id = $${entries.length + 1} AND deleted_at IS NULL
+              RETURNING *`,
+            [...entries.map(([, value]) => value), id]
         );
         return result.rows[0] || null;
     }
 
+    /** Makes this session the only default one, in a single statement. */
+    static async makeDefault(id: number): Promise<AcademicSession | null> {
+        await db.query(
+            `UPDATE ${tableName}
+                SET default_session = (id = $1), updated_at = CURRENT_TIMESTAMP
+              WHERE deleted_at IS NULL
+                AND (default_session = TRUE OR id = $1)`,
+            [id]
+        );
+        return this.findById(id);
+    }
+
     static async delete(id: number): Promise<void> {
-        await db.query(`UPDATE ${tableName} SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1`, [id]);
+        await db.query(
+            `UPDATE ${tableName} SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND deleted_at IS NULL`,
+            [id]
+        );
     }
 
     static async alreadyExists(field: string, value: string, excludeId?: number): Promise<boolean> {
@@ -137,14 +171,22 @@ export class AcademicSessionModel {
     static async restore(id: number): Promise<AcademicSession | null> {
         
         const result = await db.query<AcademicSession>(
-            `UPDATE ${tableName} SET deleted_at = NULL WHERE id = $1 RETURNING *`,
+            `UPDATE ${tableName}
+                SET deleted_at = NULL, default_session = FALSE, updated_at = CURRENT_TIMESTAMP
+              WHERE id = $1 AND deleted_at IS NOT NULL
+              RETURNING *`,
             [id]
         );
         return result.rows[0] || null;
     }
 
-    static async permanentDelete(id: number): Promise<void> {
-        await db.query(`DELETE FROM ${tableName} WHERE id = $1`, [id]);
+    /** Only removes sessions that are already in the trash. */
+    static async permanentDelete(id: number): Promise<boolean> {
+        const result = await db.query(
+            `DELETE FROM ${tableName} WHERE id = $1 AND deleted_at IS NOT NULL`,
+            [id]
+        );
+        return (result.rowCount ?? 0) > 0;
     }
 
     

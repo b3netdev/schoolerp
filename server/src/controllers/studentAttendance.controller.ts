@@ -27,7 +27,68 @@ const getAcademicYearIdFromSession = (req: Request): number => {
   return academicYearId;
 };
 
+const todayLocal = (): string => {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+};
+
+const isValidDateString = (value: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
 export class StudentAttendanceController {
+
+  /**
+   * GET
+   * /student-attendence/summary?date=2026-08-18&days=7&academic_year_id=1
+   *
+   * All query params are optional: date defaults to today, days (1–31)
+   * to 7, and academic_year_id to the logged-in session's year.
+   */
+  static getSummary = catchAsync(
+    async (
+      req: Request,
+      res: Response,
+      next: NextFunction,
+    ) => {
+      const dateParam = typeof req.query.date === "string" ? req.query.date.trim() : "";
+      const attendanceDate = dateParam || todayLocal();
+
+      if (!isValidDateString(attendanceDate)) {
+        return next(new AppError("date must be a valid YYYY-MM-DD date", 400));
+      }
+
+      const daysParam = req.query.days === undefined ? 7 : Number(req.query.days);
+      if (!Number.isInteger(daysParam) || daysParam < 1 || daysParam > 31) {
+        return next(new AppError("days must be a whole number between 1 and 31", 400));
+      }
+
+      let academicYearId: number;
+      if (req.query.academic_year_id !== undefined) {
+        academicYearId = Number(req.query.academic_year_id);
+        if (!Number.isInteger(academicYearId) || academicYearId <= 0) {
+          return next(new AppError("Invalid academic year ID", 400));
+        }
+      } else {
+        academicYearId = getAcademicYearIdFromSession(req);
+      }
+
+      const summary = await StudentAttendanceModel.getSummary(
+        academicYearId,
+        attendanceDate,
+        daysParam,
+      );
+
+      res.status(200).json({
+        status: "success",
+        data: summary,
+      });
+    },
+  );
+
   
   static bulkSave = catchAsync(
     async (

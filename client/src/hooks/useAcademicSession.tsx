@@ -18,6 +18,7 @@ export interface AcademicSessionPayload {
   end_date?: string;
   status?: string;
   description?: string;
+  default_session?: boolean;
 }
 
 
@@ -121,8 +122,7 @@ const useAcademicSession = () => {
           `/academic-session/delete-academic-session/${id}`
         );
 
-        if (result.status === 204 || result.data?.status === 'success') {
-     
+        if (result.data?.success || result.data?.status === 'success') {
           dispatch(AcademicSessionDelete(id));
         }
 
@@ -171,7 +171,7 @@ const useAcademicSession = () => {
           `/academic-session/permanent-delete-academic-session/${id}`
         );
 
-        if (result.status === 204 || result.data?.status === 'success') {
+        if (result.data?.success || result.data?.status === 'success') {
           dispatch(AcademicSessionPermanentDelete(id));
         }
 
@@ -188,8 +188,19 @@ const useAcademicSession = () => {
     [dispatch]
   );
 
+  const setDefaultAcademicSession = useCallback(async (id: number) => {
+    try {
+      const result = await api.patch(`/academic-session/set-default/${id}`);
+      return result.data?.success ? result.data : null;
+    } catch (error) {
+      console.error("Failed to set default academic session:", error);
+      return null;
+    }
+  }, []);
+
   return {
     getAcademicSessions,
+    setDefaultAcademicSession,
     addAcademicSession,
     updateAcademicSession,
     deleteAcademicSession,

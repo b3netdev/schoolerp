@@ -1,5 +1,4 @@
-import dotenv from "dotenv";
-dotenv.config();
+import "dotenv/config";
 import path from "path";
 import express, { Request, Response } from "express";
 import cors from "cors";

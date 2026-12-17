@@ -58,6 +58,10 @@ export const isStudentAuthenticated = catchAsync(
       last_name: student.last_name,
       email: student.email,
       phone: student.phone,
+      profile_image:
+        typeof student.meta?.profile_image === "string" && student.meta.profile_image
+          ? student.meta.profile_image
+          : null,
     };
 
     next();

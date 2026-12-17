@@ -40,6 +40,7 @@ const useStudent = () => {
     classId?: number,
     sectionId?: number,
     classSectionId?: number,
+    search?: string,
   ) => {
     try {
       const result = await api.get("/student/get-students", {
@@ -50,6 +51,7 @@ const useStudent = () => {
           ...(classId ? { class_id: classId } : {}),
           ...(sectionId ? { section_id: sectionId } : {}),
           ...(classSectionId ? { class_section_id: classSectionId } : {}),
+          ...(search?.trim() ? { search: search.trim() } : {}),
         },
       });
 

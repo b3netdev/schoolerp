@@ -215,4 +215,168 @@ export class StudentAttendanceModel {
 
     return result.rowCount || 0;
   }
+
+  /**
+   * School-wide attendance summary for one day, broken down by
+   * class-section, plus a daily trend ending on that day.
+   */
+  static async getSummary(
+    academicYearId: number,
+    attendanceDate: string,
+    trendDays: number,
+  ): Promise<AttendanceSummary> {
+    const byClassResult = await query<{
+      class_section_id: number;
+      class_id: number;
+      class_name: string;
+      section_name: string;
+      enrolled: number;
+      present: number;
+      absent: number;
+      marked: boolean;
+    }>(
+      `
+        WITH enrolled AS (
+          SELECT sc.class_section_id, COUNT(*)::int AS enrolled
+          FROM student_class_relation AS sc
+          JOIN students AS s
+            ON s.id = sc.student_id
+            AND s.deleted_at IS NULL
+            AND s.status = 'active'
+          WHERE sc.deleted_at IS NULL
+            AND sc.academic_year_id = $1
+          GROUP BY sc.class_section_id
+        ),
+        marked AS (
+          SELECT
+            class_section_id,
+            COUNT(*) FILTER (WHERE attended = 'present')::int AS present,
+            COUNT(*) FILTER (WHERE attended = 'absent')::int AS absent
+          FROM ${tableName}
+          WHERE academic_year_id = $1
+            AND attendance_date = $2::date
+          GROUP BY class_section_id
+        )
+        SELECT
+          csr.id AS class_section_id,
+          c.id AS class_id,
+          c.class_name,
+          sec.name AS section_name,
+          COALESCE(e.enrolled, 0)::int AS enrolled,
+          COALESCE(m.present, 0)::int AS present,
+          COALESCE(m.absent, 0)::int AS absent,
+          (m.class_section_id IS NOT NULL) AS marked
+        FROM class_section_relation AS csr
+        JOIN classes AS c
+          ON c.id = csr.class_id
+          AND c.deleted_at IS NULL
+        JOIN section AS sec
+          ON sec.id = csr.section_id
+          AND sec.deleted_at IS NULL
+        LEFT JOIN enrolled AS e ON e.class_section_id = csr.id
+        LEFT JOIN marked AS m ON m.class_section_id = csr.id
+        WHERE csr.deleted_at IS NULL
+          AND csr.academic_year_id = $1
+        ORDER BY c.display_order ASC NULLS LAST, c.id ASC, sec.name ASC
+      `,
+      [academicYearId, attendanceDate],
+    );
+
+    const trendResult = await query<{
+      date: string;
+      present: number;
+      absent: number;
+    }>(
+      `
+        SELECT
+          to_char(d.day, 'YYYY-MM-DD') AS date,
+          COUNT(a.id) FILTER (WHERE a.attended = 'present')::int AS present,
+          COUNT(a.id) FILTER (WHERE a.attended = 'absent')::int AS absent
+        FROM generate_series(
+          $2::date - ($3::int - 1),
+          $2::date,
+          interval '1 day'
+        ) AS d(day)
+        LEFT JOIN ${tableName} AS a
+          ON a.attendance_date = d.day::date
+          AND a.academic_year_id = $1
+        GROUP BY d.day
+        ORDER BY d.day ASC
+      `,
+      [academicYearId, attendanceDate, trendDays],
+    );
+
+    const rate = (present: number, absent: number) =>
+      present + absent > 0
+        ? Math.round((present / (present + absent)) * 1000) / 10
+        : null;
+
+    const byClass = byClassResult.rows.map((row) => ({
+      ...row,
+      rate: rate(row.present, row.absent),
+    }));
+
+    const totals = byClass.reduce(
+      (acc, row) => {
+        acc.enrolled += row.enrolled;
+        acc.present += row.present;
+        acc.absent += row.absent;
+        acc.sections_total += 1;
+        if (row.marked) acc.sections_marked += 1;
+        return acc;
+      },
+      { enrolled: 0, present: 0, absent: 0, sections_total: 0, sections_marked: 0 },
+    );
+
+    const markedCount = totals.present + totals.absent;
+
+    return {
+      date: attendanceDate,
+      academic_year_id: academicYearId,
+      totals: {
+        ...totals,
+        marked: markedCount,
+        unmarked: Math.max(0, totals.enrolled - markedCount),
+        rate: rate(totals.present, totals.absent),
+      },
+      by_class: byClass,
+      trend: trendResult.rows.map((row) => ({
+        ...row,
+        rate: rate(row.present, row.absent),
+      })),
+    };
+  }
+}
+
+export interface AttendanceSummary {
+  date: string;
+  academic_year_id: number;
+  totals: {
+    enrolled: number;
+    present: number;
+    absent: number;
+    marked: number;
+    unmarked: number;
+    /** Present ÷ marked, as a percentage; null when nothing was marked. */
+    rate: number | null;
+    sections_total: number;
+    sections_marked: number;
+  };
+  by_class: {
+    class_section_id: number;
+    class_id: number;
+    class_name: string;
+    section_name: string;
+    enrolled: number;
+    present: number;
+    absent: number;
+    marked: boolean;
+    rate: number | null;
+  }[];
+  trend: {
+    date: string;
+    present: number;
+    absent: number;
+    rate: number | null;
+  }[];
 }

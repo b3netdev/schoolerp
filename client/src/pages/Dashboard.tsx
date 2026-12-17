@@ -1,23 +1,20 @@
 import { useEffect, useState } from "react";
-import { GraduationCap, Users, BookOpen, Plus } from "lucide-react";
+import { BookOpen, GraduationCap, Users } from "lucide-react";
+import AdminDashboard from "@/components/dashboard/AdminDashboard";
 import { StatCard } from "@/components/dashboard/StatCard";
 import { ActivityList } from "@/components/dashboard/ActivityList";
 import { NoticeCard } from "@/components/dashboard/NoticeCard";
-import { CalendarCard } from "@/components/dashboard/CalendarCard";
 import { ProgressBar } from "@/components/common/ProgressBar";
 import { SectionTitle } from "@/components/common/SectionTitle";
 import { PageHeader } from "@/components/common/PageHeader";
-import { Avatar } from "@/components/common/Avatar";
 import {
   activities,
   notices,
-  events,
   attendanceSummary,
 } from "@/data/dummyData";
 import api from "@/lib/api";
 import { useNavigate } from "react-router-dom";
 import { useAppSelector } from "../../redux/hooks";
-import { getProfileImageUrl } from "@/lib/profileImage";
 
 type StudentListResponse = {
   total?: number;
@@ -47,11 +44,15 @@ function StatCardSkeleton() {
 }
 
 export default function Dashboard() {
+  const role = useAppSelector((state) => state.auth.user?.role);
+  return (role || "admin") === "admin" ? <AdminDashboard /> : <PortalDashboard />;
+}
+
+function PortalDashboard() {
   const navigate = useNavigate();
   const user = useAppSelector((state) => state.auth.user);
 
   const portal = user?.role || "admin";
-  const profileImageSrc = getProfileImageUrl(user?.profile_image);
   const displayName = user?.name || "User";
   const navigateToPortalRoute = (route: string) => {
     navigate(`/${portal}/${route}`);
@@ -64,6 +65,7 @@ export default function Dashboard() {
   });
 
   const [isTotalsLoading, setIsTotalsLoading] = useState(true);
+  const [totalsError, setTotalsError] = useState(false);
 
   useEffect(() => {
     const fetchTotals = async () => {
@@ -100,12 +102,9 @@ export default function Dashboard() {
           teachers: Number(teachersData?.total ?? 0),
           classes: Array.isArray(classesData) ? classesData.length : 0,
         });
-      } catch {
-        setTotals({
-          students: 0,
-          teachers: 0,
-          classes: 0,
-        });
+      } catch (error) {
+        console.error("Failed to load dashboard totals:", error);
+        setTotalsError(true);
       } finally {
         setIsTotalsLoading(false);
       }

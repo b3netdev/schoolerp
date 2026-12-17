@@ -2,6 +2,24 @@ import { Request, Response, NextFunction } from "express";
 import { SettingsModel } from "../models/settings.model.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import { AppError } from "../utils/AppError.js";
+import path from "path";
+import fs from "fs/promises";
+import { LOGO_PUBLIC_PREFIX, LOGO_UPLOAD_DIR } from "../middlewares/logoUpload.middleware.js";
+
+const SCHOOL_LOGO_KEY = "school_logo";
+
+/** Remove a previously uploaded logo file. Only touches files inside the logos folder. */
+const deleteLogoFile = async (value?: string | null): Promise<void> => {
+  if (!value || !value.startsWith(LOGO_PUBLIC_PREFIX)) return;
+
+  try {
+    await fs.unlink(path.join(LOGO_UPLOAD_DIR, path.basename(value)));
+  } catch (error: any) {
+    if (error?.code !== "ENOENT") {
+      console.error("Failed to delete old school logo:", error);
+    }
+  }
+};
 
 
 
@@ -81,6 +99,59 @@ export class SettingsController {
         success: true,
         message: "Setting updated successfully.",
         data: updatedSetting,
+      });
+    }
+  );
+
+  // Upload / replace the school logo (multipart field: "logo")
+  static uploadLogo = catchAsync(
+    async (req: Request, res: Response, next: NextFunction) => {
+      if (!req.file) {
+        return next(new AppError("Please choose a logo image to upload.", 400));
+      }
+
+      const previous = await SettingsModel.findByKey(SCHOOL_LOGO_KEY);
+      const logoPath = `${LOGO_PUBLIC_PREFIX}${req.file.filename}`;
+
+      const [setting] = await SettingsModel.update({
+        key: SCHOOL_LOGO_KEY,
+        name: "School Logo",
+        setting_group: "general",
+        type: "image",
+        value: logoPath,
+      });
+
+      if (previous?.value && previous.value !== logoPath) {
+        await deleteLogoFile(previous.value);
+      }
+
+      res.status(200).json({
+        success: true,
+        message: "School logo updated successfully.",
+        data: setting,
+      });
+    }
+  );
+
+  // Remove the school logo
+  static removeLogo = catchAsync(
+    async (_req: Request, res: Response) => {
+      const previous = await SettingsModel.findByKey(SCHOOL_LOGO_KEY);
+
+      const [setting] = await SettingsModel.update({
+        key: SCHOOL_LOGO_KEY,
+        name: "School Logo",
+        setting_group: "general",
+        type: "image",
+        value: "",
+      });
+
+      await deleteLogoFile(previous?.value);
+
+      res.status(200).json({
+        success: true,
+        message: "School logo removed.",
+        data: setting,
       });
     }
   );

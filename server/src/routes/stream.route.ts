@@ -1,20 +1,23 @@
 import express from "express";
 import { StreamController } from "../controllers/stream.controller.js";
+import { isAuthenticated, authorizeRoles } from "../middlewares/auth.middleware.js";
 
 const router = express.Router();
 
-router.get("/get-streams", StreamController.getAll);
+router.use(isAuthenticated);
 
+// Reading is open to every signed-in user (Sections and Classes pages list streams).
+router.get("/get-streams", StreamController.getAll);
+router.get("/overview", StreamController.overview);
 router.get("/get-stream/:id", StreamController.getById);
 
-router.post("/add-stream", StreamController.create);
+// Changing streams is admin-only.
+const adminOnly = authorizeRoles("admin");
 
-router.post("/update-stream", StreamController.update);
-
-router.delete("/delete-stream/:id", StreamController.delete);
-
-router.patch("/restore-stream/:id", StreamController.restore);
-
-router.delete("/hard-delete-stream/:id", StreamController.hardDelete);
+router.post("/add-stream", adminOnly, StreamController.create);
+router.post("/update-stream", adminOnly, StreamController.update);
+router.delete("/delete-stream/:id", adminOnly, StreamController.delete);
+router.patch("/restore-stream/:id", adminOnly, StreamController.restore);
+router.delete("/hard-delete-stream/:id", adminOnly, StreamController.hardDelete);
 
 export default router;

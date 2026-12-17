@@ -55,7 +55,13 @@ type ClassItem = {
   sections: ClassSection[];
 };
 
-type MasterSection = { id: number; name: string; stream_id: number | null; status?: string };
+type MasterSection = { id: number; name: string; stream_id: number | string | null; status?: string };
+
+type Stream = { id: number; name: string };
+
+type NewSection = { name: string; stream_id: number | null };
+
+const streamsOf = (item: ClassItem) => [...new Set(item.sections.map((s) => s.stream).filter((s): s is string => Boolean(s)))];
 
 type StatusFilter = "all" | "active" | "inactive" | "trash";
 
@@ -79,6 +85,7 @@ const Classes = () => {
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [trash, setTrash] = useState<ClassItem[]>([]);
   const [masterSections, setMasterSections] = useState<MasterSection[]>([]);
+  const [streams, setStreams] = useState<Stream[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -90,14 +97,25 @@ const Classes = () => {
   const [restoreItem, setRestoreItem] = useState<ClassItem | null>(null);
   const [permanentDeleteItem, setPermanentDeleteItem] = useState<ClassItem | null>(null);
 
+  // Which classes use each section this session (for the "already exists" details in the form).
+  const sectionUsage = useMemo(() => {
+    const map = new Map<number, string[]>();
+    for (const c of classes) {
+      for (const s of c.sections) map.set(s.id, [...(map.get(s.id) ?? []), c.class_name]);
+    }
+    return map;
+  }, [classes]);
+
   const load = useCallback(async () => {
     setIsLoading(true);
     try {
-      const [live, trashed, sections] = await Promise.all([
+      const [live, trashed, sections, streamList] = await Promise.all([
         api.get("/class/overview", { params: { status: "all" } }),
         api.get("/class/overview", { params: { status: "trash" } }),
         api.get("/section/get-sections", { params: { status: "active" } }),
+        api.get("/stream/get-streams", { params: { status: "active" } }).catch(() => null),
       ]);
+      setStreams(Array.isArray(streamList?.data?.data) ? streamList.data.data.map((st: Stream) => ({ id: Number(st.id), name: st.name })) : []);
       setClasses(Array.isArray(live.data?.data) ? live.data.data : []);
       setTrash(Array.isArray(trashed.data?.data) ? trashed.data.data : []);
       setMasterSections(Array.isArray(sections.data?.data) ? sections.data.data : []);
@@ -134,7 +152,12 @@ const Classes = () => {
       (c) =>
         c.class_name.toLowerCase().includes(keyword) ||
         (c.description ?? "").toLowerCase().includes(keyword) ||
-        c.sections.some((s) => s.name.toLowerCase().includes(keyword) || (s.teacher_name ?? "").toLowerCase().includes(keyword)),
+        c.sections.some(
+          (s) =>
+            s.name.toLowerCase().includes(keyword) ||
+            (s.stream ?? "").toLowerCase().includes(keyword) ||
+            (s.teacher_name ?? "").toLowerCase().includes(keyword),
+        ),
     );
   }, [classes, trash, statusFilter, search]);
 
@@ -282,6 +305,8 @@ const Classes = () => {
         <ClassFormModal
           item={formItem === "new" ? null : formItem}
           masterSections={masterSections}
+          streams={streams}
+          sectionUsage={sectionUsage}
           onClose={() => setFormItem(null)}
           onSaved={async () => {
             setFormItem(null);
@@ -403,13 +428,31 @@ function IconButton({
   );
 }
 
+function StreamTag({ name, inverted = false }: { name: string; inverted?: boolean }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+        inverted ? "bg-white/15 text-white" : "bg-violet-50 text-violet-700"
+      }`}
+    >
+      <GraduationCap className="h-3 w-3" />
+      {name}
+    </span>
+  );
+}
+
 function SectionChip({ section }: { section: ClassSection }) {
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2 py-1 text-xs"
-      title={`${section.teacher_name ? `Class teacher: ${section.teacher_name}` : "No class teacher"} · ${plural(section.subject_count, "subject")}`}
+      className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs ${
+        section.stream ? "border-violet-200 bg-violet-50/40" : "border-border bg-background"
+      }`}
+      title={`${section.stream ? `Stream: ${section.stream} · ` : ""}${section.teacher_name ? `Class teacher: ${section.teacher_name}` : "No class teacher"} · ${plural(section.subject_count, "subject")}`}
     >
       <span className="font-semibold text-foreground">{section.name}</span>
+      {section.stream && section.stream.toLowerCase() !== section.name.toLowerCase() && (
+        <span className="font-medium text-violet-700">{section.stream}</span>
+      )}
       <span className="text-muted-foreground">{section.student_count}</span>
       {!section.teacher_id && <AlertTriangle className="h-3 w-3 text-amber-500" aria-label="No class teacher" />}
     </span>
@@ -445,6 +488,7 @@ function ClassRow({
 }) {
   const students = studentsIn(item);
   const canDelete = students === 0;
+  const classStreams = streamsOf(item);
 
   return (
     <li className="flex flex-col gap-3 px-5 py-3.5 transition-colors hover:bg-muted/30 md:flex-row md:items-center md:gap-5">
@@ -462,7 +506,15 @@ function ClassRow({
               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">Inactive</span>
             )}
           </div>
-          <p className="truncate text-xs text-muted-foreground">{item.description || "No description"}</p>
+          {classStreams.length ? (
+            <div className="mt-1 flex flex-wrap gap-1" title="Streams in this class">
+              {classStreams.map((st) => (
+                <StreamTag key={st} name={st} />
+              ))}
+            </div>
+          ) : (
+            <p className="truncate text-xs text-muted-foreground">{item.description || "No description"}</p>
+          )}
         </div>
       </div>
 
@@ -560,6 +612,7 @@ function ClassDetails({
           <thead className="bg-muted/50 text-xs uppercase tracking-wide text-muted-foreground">
             <tr>
               <th className="px-4 py-2.5 font-medium">Section</th>
+              <th className="px-4 py-2.5 font-medium">Stream</th>
               <th className="px-4 py-2.5 font-medium">Class teacher</th>
               <th className="px-4 py-2.5 text-right font-medium">Students</th>
               <th className="px-4 py-2.5 text-right font-medium">Subjects</th>
@@ -568,7 +621,7 @@ function ClassDetails({
           <tbody className="divide-y divide-border">
             {item.sections.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
+                <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
                   No sections in this session yet.
                 </td>
               </tr>
@@ -577,7 +630,9 @@ function ClassDetails({
                 <tr key={s.relation_id}>
                   <td className="px-4 py-2.5">
                     <span className="font-semibold text-foreground">{s.name}</span>
-                    {s.stream && s.stream !== s.name && <span className="ml-1.5 text-xs text-muted-foreground">({s.stream})</span>}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {s.stream ? <StreamTag name={s.stream} /> : <span className="text-muted-foreground">General</span>}
                   </td>
                   <td className="px-4 py-2.5">
                     {s.teacher_name ?? (
@@ -631,12 +686,16 @@ type SaveFns = Pick<ReturnType<typeof useClass>, "addclass" | "updateclass">;
 function ClassFormModal({
   item,
   masterSections,
+  streams,
+  sectionUsage,
   onClose,
   onSaved,
   save,
 }: {
   item: ClassItem | null;
   masterSections: MasterSection[];
+  streams: Stream[];
+  sectionUsage: Map<number, string[]>;
   onClose: () => void;
   onSaved: () => Promise<void>;
   save: SaveFns;
@@ -648,20 +707,28 @@ function ClassFormModal({
   // Section ids that should be attached after saving.
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set(item?.sections.map((s) => s.id) ?? []));
   // New section names typed by the user (created or reused by name on the server).
-  const [newNames, setNewNames] = useState<string[]>([]);
+  const [newSections, setNewSections] = useState<NewSection[]>([]);
   const [newName, setNewName] = useState("");
+  const [newStreamId, setNewStreamId] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   const existingById = useMemo(() => new Map((item?.sections ?? []).map((s) => [s.id, s])), [item]);
 
   // Master sections plus any attached section that is no longer in the active master list.
+  const streamName = useMemo(() => new Map(streams.map((st) => [st.id, st.name])), [streams]);
   const choices = useMemo(() => {
-    const map = new Map<number, { id: number; name: string }>();
-    for (const s of masterSections) map.set(Number(s.id), { id: Number(s.id), name: s.name });
-    for (const s of item?.sections ?? []) if (!map.has(s.id)) map.set(s.id, { id: s.id, name: s.name });
-    return [...map.values()];
-  }, [masterSections, item]);
+    const map = new Map<number, { id: number; name: string; streamId: number | null; stream: string | null }>();
+    for (const s of masterSections) {
+      const streamId = s.stream_id ? Number(s.stream_id) : null;
+      map.set(Number(s.id), { id: Number(s.id), name: s.name, streamId, stream: streamId ? streamName.get(streamId) ?? null : null });
+    }
+    for (const s of item?.sections ?? []) {
+      if (!map.has(s.id)) map.set(s.id, { id: s.id, name: s.name, streamId: null, stream: s.stream });
+    }
+    // General sections (A, B, ...) first, then stream sections.
+    return [...map.values()].sort((a, b) => Number(Boolean(a.stream)) - Number(Boolean(b.stream)));
+  }, [masterSections, item, streamName]);
 
   const toggle = (id: number) => {
     const existing = existingById.get(id);
@@ -679,17 +746,58 @@ function ClassFormModal({
     });
   };
 
+  // Live check of the typed name against existing and pending sections.
+  const nameCheck = useMemo(() => {
+    const value = newName.trim().toLowerCase();
+    if (!value) return null;
+    const pending = newSections.find((n) => n.name.toLowerCase() === value);
+    if (pending) return { kind: "pending" as const, pending };
+    const match = choices.find((c) => c.name.trim().toLowerCase() === value);
+    if (!match) return null;
+    const chosenStream = newStreamId ? Number(newStreamId) : null;
+    const streamConflict = chosenStream !== null && chosenStream !== match.streamId;
+    return {
+      kind: "existing" as const,
+      match,
+      streamConflict,
+      chosenStreamName: chosenStream ? streamName.get(chosenStream) ?? "the selected stream" : null,
+      usedIn: sectionUsage.get(match.id) ?? [],
+      alreadySelected: selectedIds.has(match.id),
+    };
+  }, [newName, newStreamId, newSections, choices, streamName, sectionUsage, selectedIds]);
+
   const addNewName = () => {
     const value = newName.trim();
     if (!value) return;
-    const match = choices.find((c) => c.name.trim().toLowerCase() === value.toLowerCase());
-    if (match) {
-      // Already exists: just select it.
-      setSelectedIds((prev) => new Set(prev).add(match.id));
-    } else if (!newNames.some((n) => n.toLowerCase() === value.toLowerCase())) {
-      setNewNames((prev) => [...prev, value]);
+
+    if (nameCheck?.kind === "pending") {
+      toast.error(`Section "${nameCheck.pending.name}" is already in the list to be created.`);
+      return;
     }
+
+    if (nameCheck?.kind === "existing") {
+      const { match, streamConflict, chosenStreamName, alreadySelected } = nameCheck;
+      const label = `${match.name} (${match.stream ? `${match.stream} stream` : "no stream"})`;
+      if (streamConflict) {
+        toast.error(
+          `Section ${label} already exists, so it can't be created again with ${chosenStreamName}. Use another name (e.g. "${match.name} ${chosenStreamName}") or change its stream on the Sections page.`,
+        );
+        return;
+      }
+      if (alreadySelected) {
+        toast.info(`Section ${label} is already selected for this class.`);
+      } else {
+        setSelectedIds((prev) => new Set(prev).add(match.id));
+        toast.success(`Section ${label} already exists, so it was selected instead of creating a new one.`);
+      }
+      setNewName("");
+      setNewStreamId("");
+      return;
+    }
+
+    setNewSections((prev) => [...prev, { name: value, stream_id: newStreamId ? Number(newStreamId) : null }]);
     setNewName("");
+    setNewStreamId("");
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -705,7 +813,7 @@ function ClassFormModal({
     try {
       const toAdd = [
         ...[...selectedIds].filter((id) => !existingById.has(id)).map((id) => ({ id })),
-        ...newNames.map((n) => ({ name: n })),
+        ...newSections.map((n) => ({ name: n.name, ...(n.stream_id ? { stream_id: n.stream_id } : {}) })),
       ];
       const toRemove = [...existingById.keys()].filter((id) => !selectedIds.has(id));
 
@@ -742,7 +850,7 @@ function ClassFormModal({
     }
   };
 
-  const selectedCount = selectedIds.size + newNames.length;
+  const selectedCount = selectedIds.size + newSections.length;
 
   return (
     <Modal isOpen onClose={saving ? () => {} : onClose} title={isEdit ? `Edit ${item?.class_name}` : "Add Class"} size="lg">
@@ -789,7 +897,7 @@ function ClassFormModal({
             <span className="text-xs text-muted-foreground">{selectedCount} selected</span>
           </div>
           <p className="mb-3 text-xs text-muted-foreground">
-            Click to add or remove a section. Sections that already have students or subjects are locked.
+            Click to add or remove a section. Stream sections (Science, Commerce…) are for classes 11–12. Sections that already have students or subjects are locked.
           </p>
 
           <div className="flex flex-wrap gap-2">
@@ -817,18 +925,24 @@ function ClassFormModal({
                 >
                   {selected ? locked ? <Lock className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
                   {c.name}
+                  {c.stream && c.stream.toLowerCase() !== c.name.toLowerCase() && (
+                    <span className={selected ? "text-white/80" : "text-violet-700"}>({c.stream})</span>
+                  )}
+                  {c.stream && <GraduationCap className={`h-3.5 w-3.5 ${selected ? "text-white/80" : "text-violet-600"}`} aria-label={`Stream: ${c.stream}`} />}
                   {existing && <span className={selected ? "text-white/70" : "text-muted-foreground"}>· {existing.student_count}</span>}
                 </button>
               );
             })}
 
-            {newNames.map((n) => (
+            {newSections.map((n) => (
               <span
-                key={n}
+                key={n.name}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[#1a1d70] bg-[#eef0fd] px-3 py-1.5 text-sm font-medium text-[#1a1d70]"
               >
-                {n} <span className="text-xs">(new)</span>
-                <button type="button" onClick={() => setNewNames((prev) => prev.filter((x) => x !== n))} aria-label={`Remove ${n}`}>
+                {n.name}
+                {n.stream_id && <span className="text-violet-700">({streamName.get(n.stream_id) ?? "Stream"})</span>}
+                <span className="text-xs">(new)</span>
+                <button type="button" onClick={() => setNewSections((prev) => prev.filter((x) => x.name !== n.name))} aria-label={`Remove ${n.name}`}>
                   <X className="h-3.5 w-3.5" />
                 </button>
               </span>
@@ -847,17 +961,69 @@ function ClassFormModal({
               }}
               placeholder="New section name, e.g. C"
               maxLength={30}
-              className="h-9 flex-1 rounded-lg border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
             />
+            <select
+              value={newStreamId}
+              onChange={(e) => setNewStreamId(e.target.value)}
+              aria-label="Stream for the new section"
+              className="h-9 w-40 rounded-lg border border-border bg-background px-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+            >
+              <option value="">No stream</option>
+              {streams.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.name}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
               onClick={addNewName}
-              disabled={!newName.trim()}
+              disabled={!newName.trim() || Boolean(nameCheck?.kind === "existing" && nameCheck.streamConflict)}
               className="rounded-lg border border-border px-3 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
             >
-              Add section
+              {nameCheck?.kind === "existing" && !nameCheck.streamConflict && !nameCheck.alreadySelected ? "Select it" : "Add section"}
             </button>
           </div>
+
+          {nameCheck?.kind === "pending" && (
+            <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+              "{nameCheck.pending.name}" is already in the list of new sections above.
+            </p>
+          )}
+
+          {nameCheck?.kind === "existing" && (
+            <div
+              className={`mt-2 rounded-lg border p-3 text-xs ${
+                nameCheck.streamConflict ? "border-red-200 bg-red-50 text-red-800" : "border-amber-200 bg-amber-50 text-amber-900"
+              }`}
+              role="status"
+            >
+              <p className="mb-2 flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Section "{nameCheck.match.name}" already exists
+              </p>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+                <dt className="opacity-70">Name</dt>
+                <dd className="font-medium">{nameCheck.match.name}</dd>
+                <dt className="opacity-70">Stream</dt>
+                <dd className="font-medium">{nameCheck.match.stream ?? "No stream (general)"}</dd>
+                <dt className="opacity-70">Used by</dt>
+                <dd className="font-medium">
+                  {nameCheck.usedIn.length ? nameCheck.usedIn.join(", ") : "No class this session"}
+                </dd>
+                <dt className="opacity-70">This class</dt>
+                <dd className="font-medium">{nameCheck.alreadySelected ? "Already selected" : "Not selected"}</dd>
+              </dl>
+              <p className="mt-2">
+                {nameCheck.streamConflict
+                  ? `It belongs to ${nameCheck.match.stream ?? "no stream"}, not ${nameCheck.chosenStreamName}. A section can have only one stream: pick ${nameCheck.match.stream ?? "\"No stream\""} to use it, type a different name (e.g. "${nameCheck.match.name} ${nameCheck.chosenStreamName}"), or change its stream on the Sections page.`
+                  : nameCheck.alreadySelected
+                    ? "Nothing to add."
+                    : `Click "Select it" to add the existing section to this class. A duplicate will not be created.`}
+              </p>
+            </div>
+          )}
         </div>
 
         {isEdit && (

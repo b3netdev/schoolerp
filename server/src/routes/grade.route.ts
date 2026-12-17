@@ -3,7 +3,7 @@ import { Router } from "express";
 
 
 import {
-  isAuthenticated,
+  isAuthenticated, authorizeRoles,
 } from "../middlewares/auth.middleware.js";
 import {
   addGradesBulk,
@@ -16,6 +16,9 @@ import {
 
 const router = Router();
 
+// Reading is open to signed-in users; changes are admin-only.
+const adminOnly = authorizeRoles("admin");
+
 router.use(isAuthenticated);
 
 router.get(
@@ -25,26 +28,31 @@ router.get(
 
 router.post(
   "/add-grades-bulk",
+  adminOnly,
   addGradesBulk,
 );
 
 router.patch(
   "/update-grade/:id",
+  adminOnly,
   updateGrade,
 );
 
 router.delete(
   "/delete-grade/:id",
+  adminOnly,
   deleteGrade,
 );
 
 router.patch(
   "/restore-grade/:id",
+  adminOnly,
   restoreGrade,
 );
 
 router.delete(
   "/hard-delete-grade/:id",
+  adminOnly,
   hardDeleteGrade,
 );
 

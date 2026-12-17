@@ -1,1127 +1,756 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
-  useEffect,
-  useMemo,
-  useState,
-  type ChangeEvent,
-} from "react";
-import {
-  CheckCircle,
+  AlertTriangle,
+  CheckCircle2,
   ClipboardList,
   LoaderCircle,
+  Lock,
   RotateCcw,
   Save,
+  Search,
+  UserX,
 } from "lucide-react";
 
-import { Avatar } from "@/components/common/Avatar";
-import { Badge } from "@/components/common/Badge";
+import api from "@/lib/api";
 import { Breadcrumb } from "@/components/common/Breadcrumb";
 import { PageHeader } from "@/components/common/PageHeader";
-import { ProgressBar } from "@/components/common/ProgressBar";
-import { SectionTitle } from "@/components/common/SectionTitle";
-import useClassSection from "@/hooks/useClassSection";
-import api from "@/lib/api";
+import { getProfileImageUrl } from "@/lib/profileImage";
 import { useAppSelector } from "../../redux/hooks";
 
-type AttendanceStatus = "present" | "absent";
+/* ------------------------------------------------------------------ */
+/* Types and helpers                                                   */
+/* ------------------------------------------------------------------ */
 
-type ExamAssignment = {
+type Assignment = {
   id: number;
-  teacher_id: number;
-  teacher_name: string;
-  employee_code?: string | null;
-
+  teacher_name: string | null;
   exam_id: number;
+  exam_name: string | null;
+  subject_name: string | null;
+  class_id: number | null;
+  class_name: string | null;
+  class_section_id: number | null;
+  section_name: string | null;
+  section_stream: string | null;
+  assign_till: string | null;
+  marks_count: number;
+};
+
+type SheetHeader = {
+  id: number;
+  teacher_name: string;
   exam_name: string;
-
-  subject_id: number;
+  exam_status: string | null;
+  full_mark: string | null;
+  pass_mark: string | null;
   subject_name: string;
-
-  class_section_id?: number;
-
-  class_id?: number;
-  class_name?: string;
-  section_id?: number;
-  section_name?: string;
-  section_stream?: string | null;
-
-  assign_till?: string | null;
-};
-
-type ClassSectionRelation = {
-  id: number;
-  class_id: number;
   class_name: string;
-  section_id: number;
   section_name: string;
-  section_stream?: string | null;
-  deleted_at?: string | null;
+  section_stream: string | null;
+  assign_till: string | null;
 };
 
-type Student = {
-  id: number;
-  first_name?: string | null;
-  last_name?: string | null;
-  name?: string | null;
-  roll_number?: string | null;
-  roll_no?: string | null;
-  student_unique_id?: string | null;
-};
-
-type MarksEntry = {
-  id: number;
-  exam_assign_id: number;
+type SheetRow = {
   student_id: number;
-  mark_obtained: number | null;
-  attendance_status: AttendanceStatus;
-  remarks?: string | null;
+  student_code: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  profile_image: string | null;
+  entry_id: number | null;
+  mark_obtained: string | null;
+  attendance_status: "present" | "absent" | null;
+  remarks: string | null;
 };
 
-type StudentMarkState = {
-  entry_id?: number;
-  mark_obtained: string;
-  attendance_status: AttendanceStatus;
-  remarks: string;
+type Grade = { grade: string; range_from: number; range_to: number; remarks: string | null };
+
+type Draft = { mark: string; absent: boolean; remarks: string };
+
+type Sheet = {
+  header: SheetHeader;
+  permission: { can_edit: boolean; reason: string | null };
+  grades: Grade[];
+  rows: SheetRow[];
 };
 
-type Grade = {
-  letter: string;
-  color: string;
-  bg: string;
-  min: number;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+const sectionText = (name: string | null, stream: string | null) =>
+  `${name ?? "?"}${stream && stream.toLowerCase() !== (name ?? "").toLowerCase() ? ` (${stream})` : ""}`;
+
+const formatDate = (value?: string | null) =>
+  value ? new Date(value).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+
+const deadlineState = (till: string | null) => {
+  if (!till) return { label: "No deadline", tone: "bg-slate-100 text-slate-600", open: true };
+  const ms = new Date(till).getTime() - Date.now();
+  if (ms < 0) return { label: "Closed", tone: "bg-slate-100 text-slate-600", open: false };
+  const days = Math.ceil(ms / 86_400_000);
+  return days <= 3
+    ? { label: `Closes in ${plural(days, "day")}`, tone: "bg-amber-50 text-amber-800", open: true }
+    : { label: "Open", tone: "bg-emerald-50 text-emerald-700", open: true };
 };
 
-const MAX_MARKS = 100;
-const PASS_MARKS = 33;
+const fromRow = (row: SheetRow): Draft => ({
+  mark: row.attendance_status === "absent" || row.mark_obtained === null ? "" : String(Number(row.mark_obtained)),
+  absent: row.attendance_status === "absent",
+  remarks: row.remarks ?? "",
+});
 
-const GRADE_SCALE: Grade[] = [
-  { letter: "A+", color: "text-emerald-700", bg: "bg-emerald-100", min: 90 },
-  { letter: "A", color: "text-emerald-600", bg: "bg-emerald-50", min: 80 },
-  { letter: "B+", color: "text-blue-700", bg: "bg-blue-100", min: 70 },
-  { letter: "B", color: "text-blue-600", bg: "bg-blue-50", min: 60 },
-  { letter: "C+", color: "text-amber-700", bg: "bg-amber-100", min: 50 },
-  { letter: "C", color: "text-amber-600", bg: "bg-amber-50", min: 40 },
-  { letter: "D", color: "text-orange-600", bg: "bg-orange-50", min: 33 },
-  { letter: "F", color: "text-red-700", bg: "bg-red-100", min: 0 },
-];
+const sameDraft = (a: Draft, b: Draft) =>
+  a.absent === b.absent && a.remarks.trim() === b.remarks.trim() && (a.absent || Number(a.mark || "NaN") === Number(b.mark || "NaN") || (a.mark === "" && b.mark === ""));
 
-const getInitials = (student: Student) => { 
-  const fullName =
-    student.name ||
-    [student.first_name, student.last_name].filter(Boolean).join(" ");
-
-  return fullName
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase();
+const GRADE_TONES: Record<string, string> = {
+  "A+": "bg-emerald-100 text-emerald-800",
+  A: "bg-emerald-50 text-emerald-700",
+  "B+": "bg-blue-100 text-blue-800",
+  B: "bg-blue-50 text-blue-700",
+  "C+": "bg-amber-100 text-amber-800",
+  C: "bg-amber-50 text-amber-700",
+  D: "bg-orange-50 text-orange-700",
+  F: "bg-red-100 text-red-700",
 };
 
-const getStudentName = (student: Student) => {
-  return (
-    student.name ||
-    [student.first_name, student.last_name].filter(Boolean).join(" ") ||
-    "Unnamed Student"
-  );
-};
-
-const getRollNumber = (student: Student) => {
-  return (
-    student.roll_number ||
-    student.roll_no ||
-    student.student_unique_id ||
-    "—"
-  );
-};
-
-const getGrade = (marks: number | ""): Grade | null => {
-  if (marks === "" || marks < 0) return null;
-
-  return (
-    GRADE_SCALE.find((grade) => marks >= grade.min) ||
-    GRADE_SCALE[GRADE_SCALE.length - 1]
-  );
-};
-
-const getMarksBackground = (marks: number | "") => {
-  if (marks === "") return "";
-
-  if (marks >= 80) {
-    return "bg-emerald-50 border-emerald-200 text-emerald-800";
-  }
-
-  if (marks >= 60) {
-    return "bg-blue-50 border-blue-200 text-blue-800";
-  }
-
-  if (marks >= 40) {
-    return "bg-amber-50 border-amber-200 text-amber-800";
-  }
-
-  return "bg-red-50 border-red-200 text-red-800";
-};
-
-const getErrorMessage = (error: unknown, fallback: string) => {
-  const apiError = error as {
-    response?: {
-      data?: {
-        message?: string;
-      };
-    };
-  };
-
-  return apiError.response?.data?.message || fallback;
-};
+/* ------------------------------------------------------------------ */
+/* Page                                                                */
+/* ------------------------------------------------------------------ */
 
 export default function MarksEntry() {
-  const classSectionRelations = useAppSelector(
-    (state) => state.classSection.classSectionRelations,
-  ) as ClassSectionRelation[];
-  const { getClassSections } = useClassSection();
-  const [assignments, setAssignments] = useState<ExamAssignment[]>([]);
-  const [students, setStudents] = useState<Student[]>([]);
-  const [markValues, setMarkValues] = useState<
-    Record<number, StudentMarkState>
-  >({});
+  const role = useAppSelector((state) => state.auth.user?.role);
+  const isTeacher = role === "teacher";
+  const [params, setParams] = useSearchParams();
+  const selectedId = Number(params.get("assignment")) || null;
 
-  const [selectedExamAssignId, setSelectedExamAssignId] = useState("");
-  const [selectedClassId, setSelectedClassId] = useState("");
-  const [selectedClassSectionId, setSelectedClassSectionId] = useState("");
-  const [selectedStudentId, setSelectedStudentId] = useState("");
-  const [isLoadingAssignments, setIsLoadingAssignments] = useState(true);
-  const [isLoadingStudents, setIsLoadingStudents] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [loadingList, setLoadingList] = useState(true);
+  const [classId, setClassId] = useState("");
+  const [sectionId, setSectionId] = useState("");
+  const [examId, setExamId] = useState("");
 
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState("");
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [drafts, setDrafts] = useState<Map<number, Draft>>(new Map());
+  const [loadingSheet, setLoadingSheet] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const [studentSearch, setStudentSearch] = useState("");
+  const markInputs = useRef<Map<number, HTMLInputElement>>(new Map());
 
-  const selectedAssignment = useMemo(
-    () =>
-      assignments.find(
-        (assignment) => assignment.id === Number(selectedExamAssignId),
-      ) || null,
-    [assignments, selectedExamAssignId],
-  );
-
-  const availableClasses = useMemo(() => {
-    const classMap = new Map<number, string>();
-
-    classSectionRelations
-      .filter((relation) => !relation.deleted_at)
-      .forEach((relation) => classMap.set(relation.class_id, relation.class_name));
-
-    return Array.from(classMap, ([id, name]) => ({ id, name })).sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { numeric: true }),
-    );
-  }, [classSectionRelations]);
-
-  const availableSections = useMemo(
-    () =>
-      classSectionRelations.filter(
-        (relation) =>
-          !relation.deleted_at &&
-          String(relation.class_id) === selectedClassId,
-      ),
-    [classSectionRelations, selectedClassId],
-  );
-
-  const availableAssignments = useMemo(
-    () =>
-      assignments.filter(
-        (assignment) =>
-          Number(assignment.class_section_id) ===
-          Number(selectedClassSectionId),
-      ),
-    [assignments, selectedClassSectionId],
-  );
-
-  const visibleStudents = useMemo(
-    () =>
-      students.filter((student) =>
-        selectedStudentId ? String(student.id) === selectedStudentId : true,
-      ),
-    [students, selectedStudentId],
-  );
-
-  const loadAssignments = async () => {
+  /* Assignments (admins get all, teachers only their own) --------------- */
+  const loadAssignments = useCallback(async () => {
+    setLoadingList(true);
     try {
-      setIsLoadingAssignments(true);
-      setError("");
-
-      const response = await api.get("/exam-assign");
-
-      setAssignments(response.data?.data || []);
-    } catch (requestError) {
-      setError(
-        getErrorMessage(
-          requestError,
-          "Unable to load exam assignments.",
-        ),
-      );
+      const result = await api.get("/exam-assign", { params: { status: "all" } });
+      setAssignments(result.data?.data ?? []);
+    } catch {
+      setAssignments([]);
     } finally {
-      setIsLoadingAssignments(false);
+      setLoadingList(false);
     }
-  };
-
-  const loadStudentsAndMarks = async (assignment: ExamAssignment) => {
-    if (!selectedClassSectionId) return;
-
-    try {
-      setIsLoadingStudents(true);
-      setError("");
-      setStudents([]);
-      setMarkValues({});
-
-      const [studentResponse, marksResponse] = await Promise.all([
-        api.get("/student/get-students", {
-          params: {
-            class_section_id: Number(selectedClassSectionId),
-            status: "active",
-            limit: 20,
-          },
-        }),
-        api.get("/marks-entry", {
-          params: {
-            exam_assign_id: assignment.id,
-          },
-        }),
-      ]);
-
-      const studentPayload = studentResponse.data?.data;
-      const loadedStudents: Student[] =
-        studentPayload?.students ||
-        (Array.isArray(studentPayload) ? studentPayload : []);
-      const savedMarks: MarksEntry[] = marksResponse.data?.data || [];
-
-      const savedMarksMap = savedMarks.reduce<
-        Record<number, StudentMarkState>
-      >((result, mark) => {
-        result[mark.student_id] = {
-          entry_id: mark.id,
-          mark_obtained:
-            mark.mark_obtained === null ? "" : String(mark.mark_obtained),
-          attendance_status: mark.attendance_status,
-          remarks: mark.remarks || "",
-        };
-
-        return result;
-      }, {});
-
-      setStudents(loadedStudents);
-      setMarkValues(savedMarksMap);
-    } catch (requestError) {
-      setError(
-        getErrorMessage(
-          requestError,
-          "Unable to load students and saved marks.",
-        ),
-      );
-    } finally {
-      setIsLoadingStudents(false);
-    }
-  };
-
-  useEffect(() => {
-    void Promise.all([loadAssignments(), getClassSections("all")]);
   }, []);
 
   useEffect(() => {
-    if (!selectedAssignment || !selectedClassSectionId) {
-      setStudents([]);
-      setMarkValues({});
-      return;
-    }
+    void loadAssignments();
+  }, [loadAssignments]);
 
-    void loadStudentsAndMarks(selectedAssignment);
-  }, [selectedAssignment, selectedClassSectionId]);
+  const classes = useMemo(
+    () => Array.from(new Map(assignments.map((a) => [String(a.class_id), a.class_name ?? ""])).entries()).map(([id, name]) => ({ id, name })),
+    [assignments],
+  );
+  const sections = useMemo(
+    () =>
+      Array.from(
+        new Map(
+          assignments
+            .filter((a) => String(a.class_id) === classId)
+            .map((a) => [String(a.class_section_id), sectionText(a.section_name, a.section_stream)]),
+        ).entries(),
+      ).map(([id, name]) => ({ id, name })),
+    [assignments, classId],
+  );
+  const examsForSection = useMemo(
+    () =>
+      Array.from(
+        new Map(
+          assignments.filter((a) => String(a.class_section_id) === sectionId).map((a) => [String(a.exam_id), a.exam_name ?? ""]),
+        ).entries(),
+      ).map(([id, name]) => ({ id, name })),
+    [assignments, sectionId],
+  );
+  const subjectCards = useMemo(
+    () => assignments.filter((a) => String(a.class_section_id) === sectionId && String(a.exam_id) === examId),
+    [assignments, sectionId, examId],
+  );
 
-  const getStudentMark = (studentId: number): StudentMarkState => {
-    return (
-      markValues[studentId] || {
-        mark_obtained: "",
-        attendance_status: "present",
-        remarks: "",
-      }
-    );
-  };
+  // Pre-select the pickers from the open sheet (e.g. after a reload with ?assignment=).
+  useEffect(() => {
+    if (!selectedId || assignments.length === 0) return;
+    const a = assignments.find((x) => x.id === selectedId);
+    if (!a) return;
+    setClassId(String(a.class_id));
+    setSectionId(String(a.class_section_id));
+    setExamId(String(a.exam_id));
+  }, [selectedId, assignments]);
 
-  const updateStudentMark = (
-    studentId: number,
-    changes: Partial<StudentMarkState>,
-  ) => {
-    setSaved(false);
+  // Pick the first option automatically when there is only one choice.
+  useEffect(() => {
+    if (!classId && classes.length === 1) setClassId(classes[0].id);
+  }, [classId, classes]);
+  useEffect(() => {
+    if (classId && !sectionId && sections.length === 1) setSectionId(sections[0].id);
+  }, [classId, sectionId, sections]);
+  useEffect(() => {
+    if (sectionId && !examId && examsForSection.length > 0) setExamId(examsForSection[examsForSection.length - 1].id);
+  }, [sectionId, examId, examsForSection]);
 
-    setMarkValues((current) => ({
-      ...current,
-      [studentId]: {
-        ...getStudentMark(studentId),
-        ...changes,
-      },
-    }));
-  };
-
-  const handleMarkChange = (
-    studentId: number,
-    event: ChangeEvent<HTMLInputElement>,
-  ) => {
-    const value = event.target.value;
-
-    if (value === "") {
-      updateStudentMark(studentId, {
-        mark_obtained: "",
-        attendance_status: "present",
-      });
-
-      return;
-    }
-
-    const numericValue = Number(value);
-
-    if (!Number.isFinite(numericValue)) return;
-
-    const safeMark = Math.min(MAX_MARKS, Math.max(0, numericValue));
-
-    updateStudentMark(studentId, {
-      mark_obtained: String(safeMark),
-      attendance_status: "present",
-    });
-  };
-
-  const handleAttendanceChange = (
-    studentId: number,
-    attendanceStatus: AttendanceStatus,
-  ) => {
-    updateStudentMark(studentId, {
-      attendance_status: attendanceStatus,
-      mark_obtained:
-        attendanceStatus === "absent"
-          ? ""
-          : getStudentMark(studentId).mark_obtained,
-    });
-  };
-
-  const handleReset = () => {
-    if (!selectedAssignment) return;
-
-    void loadStudentsAndMarks(selectedAssignment);
-    setSaved(false);
-    setError("");
-  };
-
-  const handleSave = async () => {
-    if (!selectedAssignment) {
-      setError("Please select an exam assignment first.");
-      return;
-    }
-
-    setError("");
-    setSaved(false);
-
-    const rowsToSave = visibleStudents.filter((student) => {
-      const row = getStudentMark(student.id);
-
-      return (
-        row.attendance_status === "absent" ||
-        row.mark_obtained !== ""
-      );
-    });
-
-    if (!rowsToSave.length) {
-      setError("Enter at least one mark or mark a student as absent.");
-      return;
-    }
-
+  /* Sheet --------------------------------------------------------------- */
+  const loadSheet = useCallback(async (assignmentId: number) => {
+    setLoadingSheet(true);
     try {
-      setIsSaving(true);
-
-      await Promise.all(
-        rowsToSave.map(async (student) => {
-          const row = getStudentMark(student.id);
-
-          const payload = {
-            mark_obtained:
-              row.attendance_status === "absent"
-                ? null
-                : Number(row.mark_obtained),
-            attendance_status: row.attendance_status,
-            remarks: row.remarks.trim() || null,
-          };
-
-          if (row.entry_id) {
-            
-            await api.patch(`/marks-entry/${row.entry_id}`, payload);
-          } else {
-            await api.post("/marks-entry", {
-              exam_assign_id: selectedAssignment.id,
-              student_id: student.id,
-              ...payload,
-            });
-          }
-        }),
-      );
-
-      await loadStudentsAndMarks(selectedAssignment);
-      setSaved(true);
-
-      window.setTimeout(() => {
-        setSaved(false);
-      }, 3000);
-    } catch (requestError) {
-      setError(
-        getErrorMessage(requestError, "Unable to save marks."),
-      );
+      const result = await api.get(`/marks-entry/sheet/${assignmentId}`);
+      const data: Sheet = result.data?.data;
+      setSheet(data);
+      setDrafts(new Map(data.rows.map((r) => [r.student_id, fromRow(r)])));
+    } catch {
+      setSheet(null);
+      setDrafts(new Map());
     } finally {
-      setIsSaving(false);
+      setLoadingSheet(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setStudentSearch("");
+    if (selectedId) void loadSheet(selectedId);
+    else {
+      setSheet(null);
+      setDrafts(new Map());
+    }
+  }, [selectedId, loadSheet]);
+
+  const fullMark = sheet?.header.full_mark ? Number(sheet.header.full_mark) : 100;
+  const passMark = sheet?.header.pass_mark ? Number(sheet.header.pass_mark) : Math.ceil(fullMark * 0.33);
+  const canEdit = Boolean(sheet?.permission.can_edit);
+
+  const original = useMemo(() => new Map((sheet?.rows ?? []).map((r) => [r.student_id, fromRow(r)])), [sheet]);
+
+  const errors = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const [id, d] of drafts) {
+      if (d.absent || d.mark === "") continue;
+      const n = Number(d.mark);
+      if (!Number.isFinite(n) || n < 0) map.set(id, "Not a valid mark");
+      else if (n > fullMark) map.set(id, `Max ${fullMark}`);
+      else if (Math.round(n * 100) !== n * 100) map.set(id, "2 decimals max");
+    }
+    return map;
+  }, [drafts, fullMark]);
+
+  const changedIds = useMemo(
+    () => [...drafts.entries()].filter(([id, d]) => !sameDraft(d, original.get(id) ?? { mark: "", absent: false, remarks: "" })).map(([id]) => id),
+    [drafts, original],
+  );
+  const dirty = changedIds.length > 0;
+
+  // Warn before leaving the page with unsaved marks.
+  useEffect(() => {
+    if (!dirty) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [dirty]);
+
+  const openAssignment = (id: number | null) => {
+    if (dirty && !window.confirm(`You have ${plural(changedIds.length, "unsaved change")}. Leave without saving?`)) return;
+    const next = new URLSearchParams(params);
+    if (id) next.set("assignment", String(id));
+    else next.delete("assignment");
+    setParams(next, { replace: true });
+  };
+
+  const gradeFor = useCallback(
+    (mark: number) => {
+      const pct = (mark / fullMark) * 100;
+      return sheet?.grades.find((g) => pct >= Number(g.range_from) - 0.0001 && pct < Number(g.range_to) + 1) ?? null;
+    },
+    [sheet, fullMark],
+  );
+
+  const stats = useMemo(() => {
+    const values: number[] = [];
+    let absent = 0;
+    let entered = 0;
+    for (const d of drafts.values()) {
+      if (d.absent) {
+        absent++;
+        entered++;
+      } else if (d.mark !== "" && Number.isFinite(Number(d.mark))) {
+        values.push(Number(d.mark));
+        entered++;
+      }
+    }
+    const avg = values.length ? values.reduce((s, v) => s + v, 0) / values.length : null;
+    return {
+      total: drafts.size,
+      entered,
+      absent,
+      avg,
+      high: values.length ? Math.max(...values) : null,
+      low: values.length ? Math.min(...values) : null,
+      passed: values.filter((v) => v >= passMark).length,
+      present: values.length,
+    };
+  }, [drafts, passMark]);
+
+  const update = (id: number, change: Partial<Draft>) => {
+    setJustSaved(false);
+    setDrafts((prev) => {
+      const next = new Map(prev);
+      const current = next.get(id) ?? { mark: "", absent: false, remarks: "" };
+      next.set(id, { ...current, ...change });
+      return next;
+    });
+  };
+
+  const visibleRows = useMemo(() => {
+    const keyword = studentSearch.trim().toLowerCase();
+    const rows = sheet?.rows ?? [];
+    return keyword
+      ? rows.filter((r) => `${r.first_name ?? ""} ${r.last_name ?? ""} ${r.student_code ?? ""}`.toLowerCase().includes(keyword))
+      : rows;
+  }, [sheet, studentSearch]);
+
+  const focusNext = (studentId: number) => {
+    const index = visibleRows.findIndex((r) => r.student_id === studentId);
+    for (let i = index + 1; i < visibleRows.length; i++) {
+      const input = markInputs.current.get(visibleRows[i].student_id);
+      if (input && !input.disabled) {
+        input.focus();
+        input.select();
+        return;
+      }
     }
   };
 
-  const enteredRows = visibleStudents.filter((student) => {
-    const row = getStudentMark(student.id);
+  const save = async () => {
+    if (!sheet || !dirty || errors.size) return;
+    setSaving(true);
+    try {
+      await api.put(`/marks-entry/sheet/${sheet.header.id}`, {
+        rows: changedIds.map((id) => {
+          const d = drafts.get(id)!;
+          return {
+            student_id: id,
+            attendance_status: d.absent ? "absent" : "present",
+            mark_obtained: d.absent || d.mark === "" ? null : Number(d.mark),
+            remarks: d.remarks.trim() || null,
+          };
+        }),
+      });
+      await loadSheet(sheet.header.id);
+      void loadAssignments(); // refresh mark counts
+      setJustSaved(true);
+      window.setTimeout(() => setJustSaved(false), 3000);
+    } catch {
+      // API client shows the reason; drafts are kept.
+    } finally {
+      setSaving(false);
+    }
+  };
 
-    return row.attendance_status === "absent" || row.mark_obtained !== "";
-  });
+  const discard = () => setDrafts(new Map(original));
 
-  const allMarks = visibleStudents
-    .map((student) => getStudentMark(student.id))
-    .filter(
-      (row) =>
-        row.attendance_status === "present" &&
-        row.mark_obtained !== "",
-    )
-    .map((row) => Number(row.mark_obtained));
+  const markAllPresentEmpty = () => {
+    // Nothing to fill automatically; just focus the first empty mark.
+    const first = visibleRows.find((r) => {
+      const d = drafts.get(r.student_id);
+      return d && !d.absent && d.mark === "";
+    });
+    if (first) markInputs.current.get(first.student_id)?.focus();
+  };
 
-  const average = allMarks.length
-    ? Math.round(
-      allMarks.reduce((total, mark) => total + mark, 0) /
-      allMarks.length,
-    )
-    : null;
-
-  const highest = allMarks.length ? Math.max(...allMarks) : null;
-  const lowest = allMarks.length ? Math.min(...allMarks) : null;
-
-  const passCount = allMarks.filter((mark) => mark >= PASS_MARKS).length;
-  const absentCount = visibleStudents.filter(
-    (student) =>
-      getStudentMark(student.id).attendance_status === "absent",
-  ).length;
+  const header = sheet?.header;
+  const deadline = header ? deadlineState(header.assign_till) : null;
 
   return (
-    <div>
-      <Breadcrumb
-        items={[
-          { label: "Exams & Results" },
-          { label: "Marks Entry" },
-        ]}
-      />
+    <div className="pb-24">
+      <Breadcrumb items={[{ label: "Exams & Results" }, { label: "Marks Entry" }]} />
 
       <PageHeader
         title="Marks Entry"
-        description="Enter and save marks for assigned exams and subjects."
-        action={
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleReset}
-              disabled={!selectedAssignment || isLoadingStudents || isSaving}
-              className="inline-flex items-center gap-2 rounded-lg bg-muted px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted/80 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <RotateCcw className="size-4" />
-              Reset
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={
-                !selectedAssignment ||
-                isLoadingStudents ||
-                isSaving ||
-                enteredRows.length === 0
-              }
-              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isSaving ? (
-                <>
-                  <LoaderCircle className="size-4 animate-spin" />
-                  Saving...
-                </>
-              ) : saved ? (
-                <>
-                  <CheckCircle className="size-4" />
-                  Saved!
-                </>
-              ) : (
-                <>
-                  <Save className="size-4" />
-                  Save Marks
-                </>
-              )}
-            </button>
-          </div>
+        description={
+          isTeacher
+            ? "Enter marks for the subjects assigned to you. Saved marks can be changed until the deadline."
+            : "Enter or correct marks for any exam and subject. Teachers see only their own assignments."
         }
       />
 
-      {error && (
-        <div
-          role="alert"
-          className="mb-6 flex items-center justify-between rounded-xl border border-destructive/20 bg-destructive/10 px-4 py-3 text-sm text-destructive"
-        >
-          <span>{error}</span>
-
-          <button
-            type="button"
-            onClick={() => setError("")}
-            className="rounded p-1 transition hover:bg-destructive/10"
-            aria-label="Close error"
-          >
-            ×
-          </button>
-        </div>
-      )}
-
-      <div className="mb-6 rounded-xl border border-border bg-card p-5">
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <label className="order-3 mb-1.5 block text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Exam Assignment
-            <select
-              value={selectedExamAssignId}
-              onChange={(event) => {
-                setSelectedExamAssignId(event.target.value);
-                setSaved(false);
-                setError("");
-              }}
-              disabled={isLoadingAssignments || !selectedClassSectionId}
-              className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm font-normal normal-case tracking-normal text-foreground outline-none transition focus:ring-2 focus:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="">
-                {isLoadingAssignments
-                  ? "Loading assignments..."
-                  : "Select assigned exam"}
-              </option>
-
-              {availableAssignments.map((assignment) => (
-                <option key={assignment.id} value={assignment.id}>
-                  {assignment.exam_name} — {assignment.subject_name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="order-1 mb-1.5 block text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Class
-            <select
-              value={selectedClassId}
-              onChange={(event) => {
-                setSelectedClassId(event.target.value);
-                setSelectedClassSectionId("");
-                setSelectedExamAssignId("");
-                setSelectedStudentId("");
-                setStudents([]);
-                setMarkValues({});
-              }}
-              disabled={availableClasses.length === 0}
-              className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm font-normal normal-case tracking-normal text-foreground outline-none transition focus:ring-2 focus:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="">Select class</option>
-              {availableClasses.map((classOption) => (
-                <option key={classOption.id} value={classOption.id}>
-                  {classOption.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="order-2 mb-1.5 block text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Section
-            <select
-              value={selectedClassSectionId}
-              onChange={(event) => {
-                setSelectedClassSectionId(event.target.value);
-                setSelectedExamAssignId("");
-                setSelectedStudentId("");
-                setStudents([]);
-                setMarkValues({});
-                setSaved(false);
-              }}
-              disabled={!selectedClassId || availableSections.length === 0}
-              className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm font-normal normal-case tracking-normal text-foreground outline-none transition focus:ring-2 focus:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="">Select section</option>
-              {availableSections.map((section) => (
-                <option key={section.id} value={section.id}>
-                  {section.section_name}
-                  {section.section_stream ? ` (${section.section_stream})` : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="order-4 mb-1.5 block text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Student
-            <select
-              value={selectedStudentId}
-              onChange={(event) => setSelectedStudentId(event.target.value)}
-              disabled={!selectedClassSectionId || isLoadingStudents}
-              className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm font-normal normal-case tracking-normal text-foreground outline-none transition focus:ring-2 focus:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="">All students</option>
-              {students.map((student) => (
-                <option key={student.id} value={student.id}>
-                  {getStudentName(student)} — {getRollNumber(student)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <p className="mt-3 text-xs text-muted-foreground">
-          Select a class and section first, then choose an exam and student
-          before entering marks.
-        </p>
-      </div>
-
-      {selectedAssignment && (
-        <div className="mb-6 grid gap-4 rounded-xl border border-border bg-card p-5 sm:grid-cols-2 xl:grid-cols-4">
-          <InfoCard label="Exam" value={selectedAssignment.exam_name} />
-          <InfoCard label="Subject" value={selectedAssignment.subject_name} />
-          <InfoCard
-            label="Class"
-            value={
-              classSectionRelations.find(
-                (relation) => String(relation.class_id) === selectedClassId,
-              )?.class_name ||
-              selectedAssignment.class_name ||
-              "Selected class"
-            }
-          />
-          <InfoCard
-            label="Assigned Teacher"
-            value={selectedAssignment.teacher_name}
-          />
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="overflow-hidden rounded-xl border border-border bg-card lg:col-span-2">
-          <div className="flex items-center justify-between border-b border-border px-5 py-4">
-            <div>
-              <h2 className="text-sm font-semibold text-foreground">
-                {selectedAssignment
-                  ? `${selectedAssignment.subject_name} — ${selectedAssignment.exam_name}`
-                  : "Student Marks"}
-              </h2>
-
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {selectedAssignment
-                  ? `${selectedAssignment.class_name}${selectedClassSectionId ? ` · ${availableSections.find((section) => String(section.id) === selectedClassSectionId)?.section_name || ""}` : ""} · Maximum marks: ${MAX_MARKS} · `
-                  : ""}
-                <span className="font-medium text-primary">
-                  {enteredRows.length}/{students.length} entered
-                </span>
-              </p>
+      {/* Picker ---------------------------------------------------------- */}
+      <div className="mb-5 rounded-xl border border-border bg-card p-4">
+        {loadingList ? (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <LoaderCircle className="h-4 w-4 animate-spin" /> Loading your exam assignments...
+          </div>
+        ) : assignments.length === 0 ? (
+          <div className="flex items-center gap-3 text-sm text-muted-foreground">
+            <ClipboardList className="h-5 w-5" />
+            {isTeacher
+              ? "No exam is assigned to you this session. Ask the admin to assign you on the Exam Assign page."
+              : "No exam assignments this session yet. Assign teachers on the Exam Assign page first."}
+          </div>
+        ) : (
+          <>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <PickerSelect
+                label="Class"
+                value={classId}
+                onChange={(v) => {
+                  setClassId(v);
+                  setSectionId("");
+                  setExamId("");
+                }}
+                options={classes}
+                placeholder="Choose class"
+              />
+              <PickerSelect
+                label="Section"
+                value={sectionId}
+                onChange={(v) => {
+                  setSectionId(v);
+                  setExamId("");
+                }}
+                options={sections}
+                placeholder={classId ? "Choose section" : "Choose class first"}
+                disabled={!classId}
+              />
+              <PickerSelect
+                label="Exam"
+                value={examId}
+                onChange={setExamId}
+                options={examsForSection}
+                placeholder={sectionId ? "Choose exam" : "Choose section first"}
+                disabled={!sectionId}
+              />
             </div>
 
-            {saved && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-600">
-                <CheckCircle className="size-3.5" />
-                Marks saved
+            {subjectCards.length > 0 && (
+              <div className="mt-4">
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Subject</p>
+                <div className="flex flex-wrap gap-2">
+                  {subjectCards.map((a) => {
+                    const active = a.id === selectedId;
+                    const state = deadlineState(a.assign_till);
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => openAssignment(a.id)}
+                        className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                          active ? "border-[#1a1d70] bg-[#1a1d70] text-white" : "border-border bg-background hover:border-[#4a4ebd]"
+                        }`}
+                      >
+                        <span className="block text-sm font-semibold">{a.subject_name}</span>
+                        <span className={`block text-[11px] ${active ? "text-white/75" : "text-muted-foreground"}`}>
+                          {a.marks_count} marks · {state.open ? state.label : "Closed"}
+                          {!isTeacher && a.teacher_name ? ` · ${a.teacher_name.trim()}` : ""}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Sheet ----------------------------------------------------------- */}
+      {loadingSheet ? (
+        <div className="flex items-center justify-center gap-2 rounded-xl border border-border bg-card py-16 text-sm text-muted-foreground">
+          <LoaderCircle className="h-4 w-4 animate-spin" /> Loading students...
+        </div>
+      ) : !sheet || !header ? (
+        selectedId ? null : (
+          <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border py-14 text-center text-sm text-muted-foreground">
+            <ClipboardList className="h-8 w-8" />
+            Choose a class, section, exam and subject to start entering marks.
+          </div>
+        )
+      ) : (
+        <>
+          <div className="mb-4 flex flex-col gap-3 rounded-xl border border-border bg-card p-4 lg:flex-row lg:items-center">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-lg font-semibold text-foreground">
+                {header.subject_name} · {header.class_name} {sectionText(header.section_name, header.section_stream)}
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                {header.exam_name} · Full mark {fullMark} · Pass mark {passMark}
+                {!isTeacher && ` · Teacher: ${header.teacher_name}`}
+              </p>
+            </div>
+            {deadline && (
+              <span className={`self-start rounded-full px-2.5 py-1 text-xs font-semibold lg:self-center ${deadline.tone}`} title={formatDate(header.assign_till)}>
+                {deadline.label}
+                {header.assign_till ? ` · ${formatDate(header.assign_till)}` : ""}
               </span>
             )}
           </div>
 
-          {!selectedAssignment ? (
-            <EmptyState
-              title="Select a class, section, and exam"
-              description="Choose a class and section first, then select an assigned exam to load students."
-            />
-          ) : isLoadingStudents ? (
-            <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
-              <LoaderCircle className="mb-3 size-9 animate-spin text-primary" />
-              <p className="text-sm font-medium">Loading students...</p>
-            </div>
-          ) : !selectedClassSectionId ? (
-            <EmptyState
-              title="Select a section"
-              description="Choose a class and section to load students for marks entry."
-            />
-          ) : students.length === 0 ? (
-            <EmptyState
-              title="No students found"
-              description="No active students were found in this exam class."
-            />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b border-border">
-                    <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      #
-                    </th>
-                    <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Student
-                    </th>
-                    <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Roll No.
-                    </th>
-                    <th className="px-5 py-3 text-center text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Status
-                    </th>
-                    <th className="px-5 py-3 text-center text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Marks / {MAX_MARKS}
-                    </th>
-                    <th className="px-5 py-3 text-center text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Grade
-                    </th>
-                    <th className="px-5 py-3 text-center text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Result
-                    </th>
-                    <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                      Remarks
-                    </th>
-                  </tr>
-                </thead>
-
-                <tbody className="divide-y divide-border">
-                  {visibleStudents.map((student, index) => {
-                    const row = getStudentMark(student.id);
-                    const marks =
-                      row.mark_obtained === ""
-                        ? ""
-                        : Number(row.mark_obtained);
-
-                    const grade =
-                      row.attendance_status === "absent"
-                        ? null
-                        : getGrade(marks);
-
-                    const isPassing =
-                      row.attendance_status === "present" &&
-                      marks !== "" &&
-                      marks >= PASS_MARKS;
-
-                    const isFailing =
-                      row.attendance_status === "present" &&
-                      marks !== "" &&
-                      marks < PASS_MARKS;
-
-                    return (
-                      <tr
-                        key={student.id}
-                        className="transition-colors hover:bg-muted/30"
-                      >
-                        <td className="px-5 py-3 text-sm text-muted-foreground">
-                          {index + 1}
-                        </td>
-
-                        <td className="px-5 py-3">
-                          <div className="flex items-center gap-3">
-                            <Avatar
-                              initials={getInitials(student)}
-                              name={getStudentName(student)}
-                              size="sm"
-                            />
-
-                            <span className="text-sm font-medium text-foreground">
-                              {getStudentName(student)}
-                            </span>
-                          </div>
-                        </td>
-
-                        <td className="px-5 py-3 font-mono text-sm text-muted-foreground">
-                          {getRollNumber(student)}
-                        </td>
-
-                        <td className="px-5 py-3">
-                          <div className="flex justify-center">
-                            <select
-                              value={row.attendance_status}
-                              onChange={(event) =>
-                                handleAttendanceChange(
-                                  student.id,
-                                  event.target.value as AttendanceStatus,
-                                )
-                              }
-                              className="h-9 rounded-lg border border-border bg-background px-2 text-xs font-medium text-foreground outline-none focus:ring-2 focus:ring-primary/30"
-                            >
-                              <option value="present">Present</option>
-                              <option value="absent">Absent</option>
-                            </select>
-                          </div>
-                        </td>
-
-                        <td className="px-5 py-3">
-                          <div className="flex justify-center">
-                            <input
-                              type="number"
-                              min={0}
-                              max={MAX_MARKS}
-                              value={row.mark_obtained}
-                              disabled={row.attendance_status === "absent"}
-                              onChange={(event) =>
-                                handleMarkChange(student.id, event)
-                              }
-                              placeholder="—"
-                              className={`h-9 w-20 rounded-lg border text-center text-sm font-semibold outline-none transition-colors focus:ring-2 focus:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-50 ${row.mark_obtained !== ""
-                                  ? getMarksBackground(marks)
-                                  : "border-border bg-muted text-foreground"
-                                }`}
-                            />
-                          </div>
-                        </td>
-
-                        <td className="px-5 py-3 text-center">
-                          {row.attendance_status === "absent" ? (
-                            <span className="text-sm font-medium text-orange-600">
-                              Absent
-                            </span>
-                          ) : grade ? (
-                            <span
-                              className={`inline-flex size-9 items-center justify-center rounded-lg text-sm font-bold ${grade.bg} ${grade.color}`}
-                            >
-                              {grade.letter}
-                            </span>
-                          ) : (
-                            <span className="text-sm text-muted-foreground/40">
-                              —
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="px-5 py-3 text-center">
-                          {row.attendance_status === "absent" && (
-                            <Badge variant="warning">Absent</Badge>
-                          )}
-
-                          {isPassing && <Badge variant="success">Pass</Badge>}
-
-                          {isFailing && <Badge variant="danger">Fail</Badge>}
-
-                          {row.attendance_status === "present" &&
-                            !isPassing &&
-                            !isFailing && (
-                              <span className="text-sm text-muted-foreground/40">
-                                —
-                              </span>
-                            )}
-                        </td>
-
-                        <td className="px-5 py-3">
-                          <input
-                            type="text"
-                            value={row.remarks}
-                            onChange={(event) =>
-                              updateStudentMark(student.id, {
-                                remarks: event.target.value,
-                              })
-                            }
-                            placeholder="Optional note"
-                            maxLength={500}
-                            className="h-9 w-36 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none transition focus:ring-2 focus:ring-primary/30"
-                          />
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+          {!canEdit && (
+            <div className="mb-4 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <Lock className="h-4 w-4 shrink-0" />
+              {sheet.permission.reason ?? "These marks are read-only."}
             </div>
           )}
-        </div>
 
-        <div className="space-y-4">
-          <div className="rounded-xl border border-border bg-card p-5">
-            <SectionTitle
-              title="Class Summary"
-              subtitle={
-                enteredRows.length
-                  ? `Based on ${enteredRows.length} entries`
-                  : "Enter marks to see statistics"
-              }
-            />
-
-            <div className="grid grid-cols-2 gap-3">
-              <StatCard
-                label="Average"
-                value={average !== null ? String(average) : "—"}
-                sub="marks"
-              />
-              <StatCard
-                label="Highest"
-                value={highest !== null ? String(highest) : "—"}
-                sub="marks"
-              />
-              <StatCard
-                label="Lowest"
-                value={lowest !== null ? String(lowest) : "—"}
-                sub="marks"
-              />
-              <StatCard
-                label="Pass Rate"
-                value={
-                  allMarks.length
-                    ? `${Math.round((passCount / allMarks.length) * 100)}%`
-                    : "—"
-                }
-                sub={`${passCount}/${allMarks.length}`}
-              />
-            </div>
-
-            <div className="mt-4 rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-              Absent students:{" "}
-              <span className="font-semibold text-foreground">
-                {absentCount}
-              </span>
-            </div>
+          <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <Stat label="Entered" value={`${stats.entered}/${stats.total}`} />
+            <Stat label="Absent" value={stats.absent} />
+            <Stat label="Average" value={stats.avg === null ? "—" : stats.avg.toFixed(1)} />
+            <Stat label="Highest" value={stats.high ?? "—"} />
+            <Stat label="Lowest" value={stats.low ?? "—"} />
+            <Stat label="Passed" value={stats.present ? `${stats.passed}/${stats.present}` : "—"} />
           </div>
 
-          <div className="rounded-xl border border-border bg-card p-5">
-            <SectionTitle title="Grade Distribution" />
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <div className="flex flex-wrap items-center gap-3 border-b border-border p-3">
+              <div className="relative w-full sm:max-w-xs">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  type="search"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="Find student by name or code..."
+                  className="h-9 w-full rounded-lg bg-muted pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                />
+              </div>
+              {canEdit && stats.entered < stats.total && (
+                <button type="button" onClick={markAllPresentEmpty} className="text-sm font-medium text-primary hover:underline">
+                  Go to first empty mark ({stats.total - stats.entered} left)
+                </button>
+              )}
+              <span className="ml-auto text-xs text-muted-foreground">Tip: press Enter to jump to the next student.</span>
+            </div>
 
-            {!allMarks.length ? (
-              <p className="py-6 text-center text-sm text-muted-foreground">
-                No marks entered yet.
-              </p>
+            {sheet.rows.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 py-12 text-sm text-muted-foreground">
+                <UserX className="h-6 w-6" /> No students are enrolled in this section this session.
+              </div>
             ) : (
-              <div className="space-y-3">
-                {GRADE_SCALE.map((grade, index) => {
-                  const upperLimit =
-                    index === 0
-                      ? MAX_MARKS
-                      : GRADE_SCALE[index - 1].min - 1;
-
-                  const count = allMarks.filter(
-                    (mark) =>
-                      mark >= grade.min && mark <= upperLimit,
-                  ).length;
-
-                  if (!count) return null;
-
-                  return (
-                    <div key={grade.letter} className="flex items-center gap-3">
-                      <span
-                        className={`flex size-8 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${grade.bg} ${grade.color}`}
-                      >
-                        {grade.letter}
-                      </span>
-
-                      <div className="flex-1">
-                        <ProgressBar
-                          value={count}
-                          max={Math.max(allMarks.length, 1)}
-                          color={
-                            grade.letter === "A+" || grade.letter === "A"
-                              ? "emerald"
-                              : grade.letter === "B+" ||
-                                grade.letter === "B"
-                                ? "blue"
-                                : grade.letter === "C+" ||
-                                  grade.letter === "C"
-                                  ? "amber"
-                                  : "red"
-                          }
-                          showPercent={false}
-                          size="sm"
-                        />
-                      </div>
-
-                      <span className="w-5 text-right text-sm font-semibold text-foreground">
-                        {count}
-                      </span>
-                    </div>
-                  );
-                })}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-muted/50 text-xs uppercase tracking-wide text-muted-foreground">
+                    <tr>
+                      <th className="w-10 px-4 py-2.5 font-medium">#</th>
+                      <th className="px-3 py-2.5 font-medium">Student</th>
+                      <th className="px-3 py-2.5 text-center font-medium">Absent</th>
+                      <th className="px-3 py-2.5 font-medium">Marks / {fullMark}</th>
+                      <th className="px-3 py-2.5 font-medium">Grade</th>
+                      <th className="px-3 py-2.5 font-medium">Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {visibleRows.map((r, index) => {
+                      const d = drafts.get(r.student_id) ?? { mark: "", absent: false, remarks: "" };
+                      const err = errors.get(r.student_id);
+                      const changed = changedIds.includes(r.student_id);
+                      const value = d.mark === "" ? null : Number(d.mark);
+                      const grade = !d.absent && value !== null && !err ? gradeFor(value) : null;
+                      const failed = !d.absent && value !== null && !err && value < passMark;
+                      const name = `${r.first_name ?? ""} ${r.last_name ?? ""}`.trim() || "Unnamed student";
+                      const photo = getProfileImageUrl(r.profile_image);
+                      return (
+                        <tr key={r.student_id} className={changed ? "bg-amber-50/50" : d.absent ? "bg-muted/30" : ""}>
+                          <td className="px-4 py-2 text-xs text-muted-foreground">{index + 1}</td>
+                          <td className="px-3 py-2">
+                            <div className="flex items-center gap-2.5">
+                              {photo ? (
+                                <img src={photo} alt="" className="h-8 w-8 rounded-full object-cover" />
+                              ) : (
+                                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#eef0fd] text-xs font-semibold text-[#1a1d70]">
+                                  {name
+                                    .split(" ")
+                                    .slice(0, 2)
+                                    .map((p) => p[0])
+                                    .join("")
+                                    .toUpperCase()}
+                                </span>
+                              )}
+                              <div className="min-w-0">
+                                <p className="truncate font-medium text-foreground">{name}</p>
+                                <p className="text-xs text-muted-foreground">{r.student_code}</p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={d.absent}
+                              disabled={!canEdit}
+                              onChange={(e) => update(r.student_id, { absent: e.target.checked, mark: e.target.checked ? "" : d.mark })}
+                              aria-label={`${name} absent`}
+                              className="h-4 w-4 accent-[#1a1d70]"
+                            />
+                          </td>
+                          <td className="px-3 py-2">
+                            <input
+                              ref={(el) => {
+                                if (el) markInputs.current.set(r.student_id, el);
+                                else markInputs.current.delete(r.student_id);
+                              }}
+                              type="number"
+                              inputMode="decimal"
+                              min={0}
+                              max={fullMark}
+                              step="0.5"
+                              value={d.absent ? "" : d.mark}
+                              placeholder={d.absent ? "Absent" : "—"}
+                              disabled={!canEdit || d.absent}
+                              onChange={(e) => update(r.student_id, { mark: e.target.value })}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  focusNext(r.student_id);
+                                }
+                              }}
+                              onWheel={(e) => (e.target as HTMLInputElement).blur()}
+                              aria-label={`${name} marks`}
+                              aria-invalid={Boolean(err)}
+                              className={`h-9 w-24 rounded-lg border px-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:bg-muted/50 ${
+                                err ? "border-red-400 bg-red-50 text-red-700" : failed ? "border-red-200 text-red-700" : "border-border"
+                              }`}
+                            />
+                            {err && <p className="mt-0.5 text-[11px] text-red-600">{err}</p>}
+                          </td>
+                          <td className="px-3 py-2">
+                            {d.absent ? (
+                              <span className="text-xs font-medium text-slate-500">AB</span>
+                            ) : grade ? (
+                              <span
+                                className={`rounded-md px-2 py-0.5 text-xs font-bold ${GRADE_TONES[grade.grade] ?? "bg-muted text-foreground"}`}
+                                title={grade.remarks ?? undefined}
+                              >
+                                {grade.grade}
+                              </span>
+                            ) : failed ? (
+                              <span className="text-xs font-semibold text-red-600">Fail</span>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2">
+                            <input
+                              value={d.remarks}
+                              onChange={(e) => update(r.student_id, { remarks: e.target.value })}
+                              disabled={!canEdit}
+                              maxLength={255}
+                              placeholder="Optional"
+                              className="h-9 w-full min-w-40 rounded-lg border border-border bg-background px-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:bg-muted/50"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
 
-          <div className="rounded-xl border border-border bg-card p-5">
-            <SectionTitle title="Grade Scale" />
-
-            <div className="space-y-1.5">
-              {GRADE_SCALE.map((grade, index) => {
-                const upperLimit =
-                  index === 0
-                    ? MAX_MARKS
-                    : GRADE_SCALE[index - 1].min - 1;
-
-                return (
-                  <div
-                    key={grade.letter}
-                    className="flex items-center justify-between text-xs"
+          {/* Sticky save bar */}
+          {canEdit && (
+            <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/95 backdrop-blur lg:left-64">
+              <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-6 py-3">
+                <span className="text-sm">
+                  {errors.size ? (
+                    <span className="inline-flex items-center gap-1 text-red-600">
+                      <AlertTriangle className="h-4 w-4" /> Fix {plural(errors.size, "mark")} before saving
+                    </span>
+                  ) : dirty ? (
+                    <span className="font-medium text-amber-700">{plural(changedIds.length, "unsaved change")}</span>
+                  ) : justSaved ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-700">
+                      <CheckCircle2 className="h-4 w-4" /> All marks saved
+                    </span>
+                  ) : (
+                    <span className="text-muted-foreground">No unsaved changes</span>
+                  )}
+                </span>
+                <div className="ml-auto flex gap-2">
+                  <button
+                    type="button"
+                    onClick={discard}
+                    disabled={!dirty || saving}
+                    className="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
                   >
-                    <span
-                      className={`flex h-6 w-7 items-center justify-center rounded-md font-bold ${grade.bg} ${grade.color}`}
-                    >
-                      {grade.letter}
-                    </span>
-
-                    <span className="text-muted-foreground">
-                      {grade.min} – {upperLimit} marks
-                    </span>
-                  </div>
-                );
-              })}
+                    <RotateCcw className="h-4 w-4" /> Discard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={save}
+                    disabled={!dirty || saving || errors.size > 0}
+                    className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                  >
+                    {saving ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                    {saving ? "Saving..." : "Save marks"}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
 
-function EmptyState({
-  title,
-  description,
-}: {
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
-      <ClipboardList className="mb-3 size-10 opacity-40" />
-      <p className="text-sm font-medium">{title}</p>
-      <p className="mt-1 text-xs">{description}</p>
-    </div>
-  );
-}
+/* ------------------------------------------------------------------ */
+/* Pieces                                                              */
+/* ------------------------------------------------------------------ */
 
-function InfoCard({
+function PickerSelect({
   label,
   value,
+  onChange,
+  options,
+  placeholder,
+  disabled,
 }: {
   label: string;
   value: string;
+  onChange: (value: string) => void;
+  options: { id: string; name: string }[];
+  placeholder: string;
+  disabled?: boolean;
 }) {
   return (
-    <div className="rounded-lg bg-muted/50 p-3">
-      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        {label}
-      </p>
-      <p className="mt-1 truncate text-sm font-semibold text-foreground">
-        {value}
-      </p>
-    </div>
+    <label className="block">
+      <span className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-muted-foreground">{label}</span>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <option value="">{placeholder}</option>
+        {options.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.name}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
-function StatCard({
-  label,
-  value,
-  sub,
-}: {
-  label: string;
-  value: string;
-  sub: string;
-}) {
+function Stat({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="rounded-xl bg-muted/50 p-3.5">
-      <p className="mb-1 text-xs text-muted-foreground">{label}</p>
-      <p className="text-xl font-bold leading-none text-foreground">
-        {value}
-      </p>
-      <p className="mt-0.5 text-xs text-muted-foreground">{sub}</p>
+    <div className="rounded-xl border border-border bg-card p-3">
+      <p className="text-lg font-bold text-foreground">{value}</p>
+      <p className="text-xs text-muted-foreground">{label}</p>
     </div>
   );
 }

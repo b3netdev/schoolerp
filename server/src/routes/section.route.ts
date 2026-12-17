@@ -1,12 +1,21 @@
 import express from "express";
 import { SectionController } from "../controllers/section.controller.js";
+import { isAuthenticated, authorizeRoles } from "../middlewares/auth.middleware.js";
+
 const router = express.Router();
 
-router.get('/get-sections', SectionController.findAll)
-router.post('/add-section',SectionController.create)
-router.post("/update-section",SectionController.update)
-router.delete("/delete-section/:id", SectionController.delete)
-router.patch("/restore-section/:id", SectionController.restore)
-router.delete("/hard-delete-section/:id", SectionController.hardDelete)
+router.use(isAuthenticated);
 
-export default router
+// Reading is open to every signed-in user (Classes and Class & Section pages list sections).
+router.get("/get-sections", SectionController.findAll);
+
+// Changing sections is admin-only.
+const adminOnly = authorizeRoles("admin");
+
+router.post("/add-section", adminOnly, SectionController.create);
+router.post("/update-section", adminOnly, SectionController.update);
+router.delete("/delete-section/:id", adminOnly, SectionController.delete);
+router.patch("/restore-section/:id", adminOnly, SectionController.restore);
+router.delete("/hard-delete-section/:id", adminOnly, SectionController.hardDelete);
+
+export default router;

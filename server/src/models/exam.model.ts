@@ -1,4 +1,5 @@
 import { query } from "../db/query.js";
+import pool from "../config/database.js";
 
 export type ExamStatus = "draft" | "published" | "completed" | "cancelled";
 export type ExamStatusFilter = "all" | "trash" | ExamStatus;
@@ -15,9 +16,14 @@ export interface Exam {
   class_id: number;
   class_name: string;
   academic_year_id: number;
-  start_date: Date;
-  end_date: Date;
+  /** Plain YYYY-MM-DD (sent as text so no time zone can shift the day). */
+  start_date: string;
+  end_date: string;
   status: ExamStatus;
+  /** Usage, included in lists. */
+  subject_count?: number;
+  assignment_count?: number;
+  marks_count?: number;
   description: string | null;
   created_at: Date;
   updated_at: Date;
@@ -56,7 +62,10 @@ export interface UpdateExamPayload {
 const tableName = "exam";
 const selectFields = `
   e.id, e.name, e.exam_type, e.mark_type, e.full_mark, e.pass_mark, e.grades, e.class_id, c.class_name,
-  e.academic_year_id, e.start_date, e.end_date, e.status,
+  e.academic_year_id,
+  to_char(e.start_date, 'YYYY-MM-DD') AS start_date,
+  to_char(e.end_date, 'YYYY-MM-DD') AS end_date,
+  e.status,
   e.description, e.created_at, e.updated_at, e.deleted_at
 `;
 
@@ -82,11 +91,18 @@ export class ExamModel {
 
     const result = await query<Exam>(
       `
-      SELECT ${selectFields}
+      SELECT ${selectFields},
+        (SELECT COUNT(*)::int
+           FROM subjects sb
+           INNER JOIN class_section_relation csr ON csr.id = sb.class_section_id
+           WHERE csr.class_id = e.class_id AND csr.academic_year_id = e.academic_year_id
+             AND csr.deleted_at IS NULL AND sb.deleted_at IS NULL) AS subject_count,
+        (SELECT COUNT(*)::int FROM exam_assign ea WHERE ea.exam_id = e.id AND ea.deleted_at IS NULL) AS assignment_count,
+        (SELECT COUNT(*)::int FROM marks_entry me WHERE me.exam_id = e.id AND me.deleted_at IS NULL) AS marks_count
       FROM exam e
       INNER JOIN classes c ON c.id = e.class_id
       ${whereClause}
-      ORDER BY e.start_date DESC, e.id DESC
+      ORDER BY e.start_date ASC, c.display_order ASC NULLS LAST, e.id ASC
     `,
       values,
     );
@@ -222,7 +238,91 @@ export class ExamModel {
   }
 
   static async hardDelete(id: number): Promise<boolean> {
-    const result = await query(`DELETE FROM ${tableName} WHERE id = $1`, [id]);
+    const result = await query(`DELETE FROM ${tableName} WHERE id = $1 AND deleted_at IS NOT NULL`, [id]);
     return (result.rowCount ?? 0) > 0;
+  }
+
+  /** Exam row even when trashed. */
+  static async findAny(id: number): Promise<Exam | null> {
+    const result = await query<Exam>(
+      `SELECT ${selectFields} FROM ${tableName} e INNER JOIN classes c ON c.id = e.class_id WHERE e.id = $1 LIMIT 1`,
+      [id],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  /** Assignments, marks (live and trashed) and the highest mark of an exam. */
+  static async usage(id: number) {
+    const result = await query<{ assignments: number; marks: number; all_marks: number; all_assignments: number; marksheets: number; highest: string | null }>(
+      `
+      SELECT
+        (SELECT COUNT(*)::int FROM exam_assign WHERE exam_id = $1 AND deleted_at IS NULL) AS assignments,
+        (SELECT COUNT(*)::int FROM exam_assign WHERE exam_id = $1) AS all_assignments,
+        (SELECT COUNT(*)::int FROM marks_entry WHERE exam_id = $1 AND deleted_at IS NULL) AS marks,
+        (SELECT COUNT(*)::int FROM marks_entry WHERE exam_id = $1) AS all_marks,
+        (SELECT COUNT(*)::int FROM student_marksheets WHERE exam_id = $1) AS marksheets,
+        (SELECT MAX(mark_obtained)::text FROM marks_entry WHERE exam_id = $1 AND deleted_at IS NULL) AS highest
+      `,
+      [id],
+    );
+    return result.rows[0];
+  }
+
+  /** Another live exam of the same type for this class and session. */
+  static async findSameType(classId: number, academicYearId: number, examType: string, excludeId?: number) {
+    const result = await query<{ id: number; name: string }>(
+      `SELECT id, name FROM ${tableName}
+       WHERE class_id = $1 AND academic_year_id = $2 AND exam_type = $3 AND deleted_at IS NULL
+       ${excludeId ? "AND id <> $4" : ""}
+       LIMIT 1`,
+      excludeId ? [classId, academicYearId, examType, excludeId] : [classId, academicYearId, examType],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  static async session(academicYearId: number) {
+    const result = await query<{ name: string; start_date: string; end_date: string }>(
+      `SELECT name, to_char(start_date, 'YYYY-MM-DD') AS start_date, to_char(end_date, 'YYYY-MM-DD') AS end_date
+       FROM academic_session WHERE id = $1 LIMIT 1`,
+      [academicYearId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  static async classNames(ids: number[]) {
+    const result = await query<{ id: number; class_name: string }>(
+      `SELECT id, class_name FROM classes WHERE id = ANY($1::int[]) AND deleted_at IS NULL`,
+      [ids],
+    );
+    return new Map(result.rows.map((r) => [Number(r.id), r.class_name]));
+  }
+
+  /** Creates the same exam for several classes in one transaction. */
+  static async createMany(base: Omit<CreateExamPayload, "class_id">, classIds: number[]): Promise<number[]> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const ids: number[] = [];
+      for (const classId of classIds) {
+        const result = await client.query<{ id: number }>(
+          `INSERT INTO ${tableName} (name, exam_type, mark_type, full_mark, pass_mark, grades,
+             class_id, academic_year_id, start_date, end_date, status, description)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           RETURNING id`,
+          [
+            base.name, base.exam_type, base.mark_type, base.full_mark ?? null, base.pass_mark ?? null, base.grades ?? null,
+            classId, base.academic_year_id, base.start_date, base.end_date, base.status ?? "draft", base.description ?? null,
+          ],
+        );
+        ids.push(Number(result.rows[0].id));
+      }
+      await client.query("COMMIT");
+      return ids;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }

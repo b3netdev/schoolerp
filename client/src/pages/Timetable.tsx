@@ -285,7 +285,8 @@ export default function Timetable() {
   const loadSubjects = async () => {
     try {
       const result = await api.get(`${SUBJECTS_API}/get-subjects`, {
-        params: { status: "all" },
+        // The list is paginated (10 by default): ask for the whole session.
+        params: { status: "all", page: 1, limit: 500 },
       });
 
       if (!result?.data?.success) {

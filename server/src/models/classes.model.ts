@@ -40,6 +40,8 @@ export interface SectionPayload {
   id?: number;
   /** Required when creating a new section. */
   name?: string;
+  /** Optional stream for a new section (e.g. Science for Class 11). */
+  stream_id?: number | null;
   description?: string | null;
   display_order?: number | null;
 }
@@ -557,22 +559,44 @@ export class ClassModel {
         }
 
         // Reuse an existing section with the same name instead of creating a duplicate.
-        const existingSection = await query<{ id: number }>(`
-          SELECT id FROM section
-          WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) AND deleted_at IS NULL
-          ORDER BY id ASC
+        const existingSection = await query<{ id: number; name: string; stream_id: number | null; stream_name: string | null }>(`
+          SELECT s.id, s.name, s.stream_id, st.name AS stream_name
+          FROM section s
+          LEFT JOIN stream st ON st.id = s.stream_id
+          WHERE LOWER(TRIM(s.name)) = LOWER(TRIM($1)) AND s.deleted_at IS NULL
+          ORDER BY s.id ASC
           LIMIT 1
         `, [sectionData.name]);
 
-        if (existingSection.rows[0]) {
-          sectionId = Number(existingSection.rows[0].id);
+        const found = existingSection.rows[0];
+        if (found) {
+          const requestedStream = sectionData.stream_id ?? null;
+          const foundStream = found.stream_id === null ? null : Number(found.stream_id);
+          if (requestedStream !== null && requestedStream !== foundStream) {
+            throw new AppError(
+              `Section "${found.name}" already exists with ${found.stream_name ? `the ${found.stream_name} stream` : "no stream"}. Use a different name or change its stream on the Sections page.`,
+              409,
+            );
+          }
+          sectionId = Number(found.id);
         } else {
+          if (sectionData.stream_id) {
+            const streamExists = await query<{ id: number }>(
+              "SELECT id FROM stream WHERE id = $1 AND deleted_at IS NULL LIMIT 1",
+              [sectionData.stream_id],
+            );
+            if (!streamExists.rows[0]) {
+              throw new AppError("The selected stream was not found.", 404);
+            }
+          }
+
           const newSection = await query<{ id: number }>(`
-            INSERT INTO section (name, description, status)
-            VALUES ($1, $2, 'active')
+            INSERT INTO section (name, stream_id, description, status)
+            VALUES ($1, $2, $3, 'active')
             RETURNING id
           `, [
             sectionData.name.trim(),
+            sectionData.stream_id ?? null,
             sectionData.description ?? null,
           ]);
 

@@ -100,8 +100,17 @@ const normalizeSections = (
       throw new AppError("Section display order must be a non-negative integer.", 400);
     }
 
+    let streamId: number | null = null;
+    if (section.stream_id !== undefined && section.stream_id !== null && String(section.stream_id).trim() !== "") {
+      streamId = Number(section.stream_id);
+      if (!Number.isInteger(streamId) || streamId <= 0) {
+        throw new AppError("Stream must be a valid stream.", 400);
+      }
+    }
+
     return {
       name: section.name.trim(),
+      stream_id: streamId,
       description: section.description ?? null,
       display_order:
         displayOrder === undefined || displayOrder === null || String(displayOrder).trim() === ""

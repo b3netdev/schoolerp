@@ -1,684 +1,459 @@
-import {
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
-
-import {
-  Plus,
-  Search,
-} from "lucide-react";
-
-import { toast } from "sonner";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { AlertTriangle, BookOpen, Layers, LoaderCircle, Pencil, Plus, RotateCcw, Search, Tags, Trash2 } from "lucide-react";
 
 import api from "@/lib/api";
+import { Modal } from "@/components/common/Modal";
+import { ConfirmModal } from "@/components/common/ConfirmModal";
+import { Breadcrumb } from "@/components/common/Breadcrumb";
+import { PageHeader } from "@/components/common/PageHeader";
+import { StatusTabs, type StatusTabOption } from "@/components/common/StatusTabs";
+import { ListingSkeleton } from "@/components/tables/ListingSkeleton";
+import { useAppSelector } from "../../redux/hooks";
 
-import {
-  DataTable,
-  type Column,
-} from "@/components/tables/DataTable";
-
-import {
-  FormModal,
-  type FieldDef,
-  type FormValues,
-} from "@/components/common/FormModal";
-
-import {
-  ConfirmModal,
-} from "@/components/common/ConfirmModal";
-
-import {
-  Breadcrumb,
-} from "@/components/common/Breadcrumb";
-
-import {
-  Pagination,
-} from "@/components/common/Pagination";
-
-import {
-  PageHeader,
-} from "@/components/common/PageHeader";
-
-import {
-  StatusTabs,
-  type StatusTabOption,
-} from "@/components/common/StatusTabs";
-
-import {
-  ListingSkeleton,
-} from "@/components/tables/ListingSkeleton";
-
-interface SubjectType {
+interface SubjectTypeItem {
   id: number;
   title: string;
   created_at: string;
-  updated_at: string;
   deleted_at: string | null;
+  subject_count?: number;
+  session_subject_count?: number;
+  classes?: string[];
 }
 
-type SubjectTypeStatus =
-  | "active"
-  | "trash";
+type Filter = "active" | "trash";
 
-const SUBJECT_TYPE_API =
-  "/subject-type";
+const API = "/subject-type";
+const SUGGESTIONS = ["Compulsory / Core", "Optional / Elective", "Additional Subject", "Co-curricular", "Practical / Lab"];
 
-const statusTabs: StatusTabOption<SubjectTypeStatus>[] =
-  [
-    {
-      value: "active",
-      label: "Active",
-    },
-    {
-      value: "trash",
-      label: "Trash",
-    },
-  ];
-
-const columns: Column[] = [
-  {
-    key: "title",
-    label: "Subject Type",
-  },
-  {
-    key: "created_at",
-    label: "Created On",
-  },
-];
-
-const subjectTypeFields: FieldDef[] = [
-  {
-    key: "title",
-    label: "Subject Type Title",
-    type: "text",
-    required: true,
-    placeholder:
-      "Example: Compulsory Subject",
-  },
-];
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const normal = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
 
 export default function SubjectType() {
-  const [subjectTypes, setSubjectTypes] =
-    useState<SubjectType[]>([]);
+  const location = useLocation();
+  const portalBase = location.pathname.replace(/\/subject-types\/?$/, "");
+  const isAdmin = useAppSelector((state) => state.auth.user?.role) === "admin";
 
-  const [search, setSearch] =
-    useState("");
+  const [active, setActive] = useState<SubjectTypeItem[]>([]);
+  const [trash, setTrash] = useState<SubjectTypeItem[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [filter, setFilter] = useState<Filter>("active");
+  const [search, setSearch] = useState("");
 
-  const [page, setPage] =
-    useState(1);
+  const [formItem, setFormItem] = useState<SubjectTypeItem | "new" | null>(null);
+  const [deleteItem, setDeleteItem] = useState<SubjectTypeItem | null>(null);
+  const [restoreItem, setRestoreItem] = useState<SubjectTypeItem | null>(null);
+  const [permanentDeleteItem, setPermanentDeleteItem] = useState<SubjectTypeItem | null>(null);
 
-  const [itemsPerPage, setItemsPerPage] =
-    useState(10);
-
-  const [isLoading, setIsLoading] =
-    useState(false);
-
-  const [
-    statusFilter,
-    setStatusFilter,
-  ] = useState<SubjectTypeStatus>(
-    "active",
-  );
-
-  const [addOpen, setAddOpen] =
-    useState(false);
-
-  const [editItem, setEditItem] =
-    useState<SubjectType | null>(
-      null,
-    );
-
-  const [deleteItem, setDeleteItem] =
-    useState<SubjectType | null>(
-      null,
-    );
-
-  const [restoreItem, setRestoreItem] =
-    useState<SubjectType | null>(
-      null,
-    );
-
-  const [
-    permanentDeleteItem,
-    setPermanentDeleteItem,
-  ] = useState<SubjectType | null>(
-    null,
-  );
-
-  const loadSubjectTypes = async () => {
+  const load = useCallback(async () => {
+    setIsLoading(true);
     try {
-      setIsLoading(true);
-
-      const response = await api.get(
-        `${SUBJECT_TYPE_API}/get-subject-types`,
-        {
-          params: {
-            status: statusFilter,
-          },
-        },
-      );
-
-      const records = response.data?.data;
-
-      setSubjectTypes(
-        Array.isArray(records)
-          ? records
-          : [],
-      );
-    } catch (error: any) {
-      console.error(
-        "Failed to fetch subject types:",
-        error,
-      );
-
-      setSubjectTypes([]);
-
-      toast.error(
-        error?.response?.data?.message ||
-          "Unable to load subject types.",
-      );
+      const [live, trashed] = await Promise.all([
+        api.get(`${API}/get-subject-types`, { params: { status: "active" } }),
+        api.get(`${API}/get-subject-types`, { params: { status: "trash" } }),
+      ]);
+      setActive(Array.isArray(live.data?.data) ? live.data.data : []);
+      setTrash(Array.isArray(trashed.data?.data) ? trashed.data.data : []);
+    } catch (error) {
+      console.error("Failed to load subject types:", error);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    void loadSubjectTypes();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter]);
+    void load();
+  }, [load]);
 
-  const filteredSubjectTypes =
-    useMemo(() => {
-      const keyword = search
-        .trim()
-        .toLowerCase();
+  const tabs: StatusTabOption<Filter>[] = [
+    { value: "active", label: "Active", count: active.length },
+    { value: "trash", label: "Trash", count: trash.length },
+  ];
 
-      if (!keyword) {
-        return subjectTypes;
-      }
+  const list = filter === "trash" ? trash : active;
+  const visible = useMemo(() => {
+    const keyword = normal(search);
+    return keyword ? list.filter((t) => t.title.toLowerCase().includes(keyword)) : list;
+  }, [list, search]);
 
-      return subjectTypes.filter(
-        (item) =>
-          item.title
-            .toLowerCase()
-            .includes(keyword),
-      );
-    }, [search, subjectTypes]);
+  const totals = useMemo(() => {
+    const used = active.reduce((sum, t) => sum + (t.session_subject_count ?? 0), 0);
+    const unused = active.filter((t) => (t.subject_count ?? 0) === 0).length;
+    return { used, unused };
+  }, [active]);
 
-  const totalPages = Math.max(
-    1,
-    Math.ceil(
-      filteredSubjectTypes.length /
-        itemsPerPage,
-    ),
-  );
-
-  const paginatedSubjectTypes =
-    useMemo(() => {
-      const startIndex =
-        (page - 1) * itemsPerPage;
-
-      return filteredSubjectTypes.slice(
-        startIndex,
-        startIndex + itemsPerPage,
-      );
-    }, [
-      filteredSubjectTypes,
-      itemsPerPage,
-      page,
-    ]);
-
-  useEffect(() => {
-    if (page > totalPages) {
-      setPage(totalPages);
-    }
-  }, [page, totalPages]);
-
-  const tableData = useMemo(
-    () =>
-      paginatedSubjectTypes.map(
-        (item) => ({
-          ...item,
-          created_at: item.created_at
-            ? new Date(
-                item.created_at,
-              ).toLocaleDateString()
-            : "-",
-        }),
-      ),
-    [paginatedSubjectTypes],
-  );
-
-  const handleAdd = async (
-    values: FormValues,
-  ) => {
-    const title = String(
-      values.title ?? "",
-    )
-      .trim()
-      .replace(/\s+/g, " ");
-
-    if (!title) {
-      toast.error(
-        "Subject type title is required.",
-      );
-      return;
-    }
-
+  const runAndReload = async (work: () => Promise<unknown>, close: () => void) => {
     try {
-      const response = await api.post(
-        `${SUBJECT_TYPE_API}/add-subject-type`,
-        { title },
-      );
-
-      toast.success(
-        response.data?.message ||
-          "Subject type added successfully.",
-      );
-
-      setAddOpen(false);
-      setPage(1);
-
-      await loadSubjectTypes();
-    } catch (error: any) {
-      toast.error(
-        error?.response?.data?.message ||
-          "Unable to add subject type.",
-      );
+      await work();
+      await load();
+    } catch {
+      // API client shows the reason.
+    } finally {
+      close();
     }
   };
 
-  const handleEdit = async (
-    values: FormValues,
-  ) => {
-    if (!editItem) {
-      return;
-    }
-
-    const title = String(
-      values.title ?? "",
-    )
-      .trim()
-      .replace(/\s+/g, " ");
-
-    if (!title) {
-      toast.error(
-        "Subject type title is required.",
-      );
-      return;
-    }
-
-    try {
-      const response = await api.patch(
-        `${SUBJECT_TYPE_API}/update-subject-type/${editItem.id}`,
-        { title },
-      );
-
-      toast.success(
-        response.data?.message ||
-          "Subject type updated successfully.",
-      );
-
-      setEditItem(null);
-
-      await loadSubjectTypes();
-    } catch (error: any) {
-      toast.error(
-        error?.response?.data?.message ||
-          "Unable to update subject type.",
-      );
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!deleteItem) {
-      return;
-    }
-
-    try {
-      const response = await api.delete(
-        `${SUBJECT_TYPE_API}/delete-subject-type/${deleteItem.id}`,
-      );
-
-      toast.success(
-        response.data?.message ||
-          "Subject type moved to trash.",
-      );
-
-      setDeleteItem(null);
-
-      await loadSubjectTypes();
-    } catch (error: any) {
-      toast.error(
-        error?.response?.data?.message ||
-          "Unable to move subject type to trash.",
-      );
-    }
-  };
-
-  const handleRestore = async () => {
-    if (!restoreItem) {
-      return;
-    }
-
-    try {
-      const response = await api.patch(
-        `${SUBJECT_TYPE_API}/restore-subject-type/${restoreItem.id}`,
-      );
-
-      toast.success(
-        response.data?.message ||
-          "Subject type restored successfully.",
-      );
-
-      setRestoreItem(null);
-
-      await loadSubjectTypes();
-    } catch (error: any) {
-      toast.error(
-        error?.response?.data?.message ||
-          "Unable to restore subject type.",
-      );
-    }
-  };
-
-  const handlePermanentDelete =
-    async () => {
-      if (!permanentDeleteItem) {
-        return;
-      }
-
-      try {
-        const response = await api.delete(
-          `${SUBJECT_TYPE_API}/hard-delete-subject-type/${permanentDeleteItem.id}`,
-        );
-
-        toast.success(
-          response.data?.message ||
-            "Subject type permanently deleted.",
-        );
-
-        setPermanentDeleteItem(null);
-
-        await loadSubjectTypes();
-      } catch (error: any) {
-        toast.error(
-          error?.response?.data?.message ||
-            "Unable to permanently delete subject type.",
-        );
-      }
-    };
-
-  const getSubjectTypeFromRow = (
-    row: Record<string, unknown>,
-  ): SubjectType | undefined => {
-    return subjectTypes.find(
-      (item) =>
-        item.id === Number(row.id),
-    );
-  };
-
-  const editInitialValues =
-    useMemo<
-      FormValues | undefined
-    >(() => {
-      if (!editItem) {
-        return undefined;
-      }
-
-      return {
-        title: editItem.title,
-      };
-    }, [editItem]);
+  const inTrash = filter === "trash";
 
   return (
     <div>
-      <Breadcrumb
-        items={[
-          {
-            label: "Subject Types",
-          },
-        ]}
-      />
+      <Breadcrumb items={[{ label: "Academics" }, { label: "Subject Types" }]} />
 
       <PageHeader
         title="Subject Types"
-        description={`${subjectTypes.length} subject type records`}
+        description="Groups for subjects, such as compulsory or optional. Each subject on the Subjects page can have one type."
         action={
-          <button
-            type="button"
-            onClick={() =>
-              setAddOpen(true)
-            }
-            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-          >
-            <Plus className="h-4 w-4" />
-            Add Subject Type
-          </button>
+          isAdmin ? (
+            <button
+              type="button"
+              onClick={() => setFormItem("new")}
+              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+            >
+              <Plus className="h-4 w-4" />
+              Add Subject Type
+            </button>
+          ) : undefined
         }
       />
 
-      <div className="overflow-hidden rounded-xl border border-border bg-card">
-        <div className="border-b border-border p-5">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
-            <div className="relative max-w-sm">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
-              <input
-                type="search"
-                placeholder="Search subject types..."
-                value={search}
-                onChange={(event) => {
-                  setSearch(
-                    event.target.value,
-                  );
-                  setPage(1);
-                }}
-                className="h-9 w-full rounded-lg bg-muted pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 lg:ml-auto">
-              <label className="flex items-center gap-2 text-sm text-muted-foreground">
-                <span>Rows</span>
-
-                <select
-                  value={itemsPerPage}
-                  onChange={(event) => {
-                    setItemsPerPage(
-                      Number(
-                        event.target.value,
-                      ),
-                    );
-                    setPage(1);
-                  }}
-                  className="h-9 rounded-lg border border-border bg-background px-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-                >
-                  {[5, 10, 20, 50].map(
-                    (limit) => (
-                      <option
-                        key={limit}
-                        value={limit}
-                      >
-                        {limit}
-                      </option>
-                    ),
-                  )}
-                </select>
-              </label>
-
-              <StatusTabs
-                options={statusTabs}
-                value={statusFilter}
-                disabled={isLoading}
-                onChange={(value) => {
-                  setStatusFilter(value);
-                  setPage(1);
-                  setSearch("");
-                }}
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="px-6">
-          {isLoading ? (
-            <ListingSkeleton
-              columns={columns.length}
-              rows={itemsPerPage}
-            />
-          ) : (
-            <DataTable
-              columns={columns}
-              data={
-                tableData as unknown as Record<
-                  string,
-                  unknown
-                >[]
-              }
-              onEdit={
-                statusFilter === "active"
-                  ? (row) => {
-                      const item =
-                        getSubjectTypeFromRow(
-                          row,
-                        );
-
-                      if (item) {
-                        setEditItem(item);
-                      }
-                    }
-                  : undefined
-              }
-              onDelete={
-                statusFilter === "active"
-                  ? (row) => {
-                      const item =
-                        getSubjectTypeFromRow(
-                          row,
-                        );
-
-                      if (item) {
-                        setDeleteItem(item);
-                      }
-                    }
-                  : undefined
-              }
-              onRestore={
-                statusFilter === "trash"
-                  ? (row) => {
-                      const item =
-                        getSubjectTypeFromRow(
-                          row,
-                        );
-
-                      if (item) {
-                        setRestoreItem(item);
-                      }
-                    }
-                  : undefined
-              }
-              onPermanentDelete={
-                statusFilter === "trash"
-                  ? (row) => {
-                      const item =
-                        getSubjectTypeFromRow(
-                          row,
-                        );
-
-                      if (item) {
-                        setPermanentDeleteItem(
-                          item,
-                        );
-                      }
-                    }
-                  : undefined
-              }
-            />
-          )}
-        </div>
-
-        <div className="flex items-center justify-between border-t border-border px-6 py-4">
-          <span className="text-sm text-muted-foreground">
-            Showing{" "}
-            {paginatedSubjectTypes.length} of{" "}
-            {filteredSubjectTypes.length}{" "}
-            subject types
-          </span>
-
-          <Pagination
-            currentPage={page}
-            totalPages={totalPages}
-            onPageChange={setPage}
+      {!isLoading && (
+        <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <SummaryTile icon={<Tags className="h-5 w-5" />} label="Subject types" value={active.length} tone="bg-[#eef0fd] text-[#1a1d70]" />
+          <SummaryTile icon={<BookOpen className="h-5 w-5" />} label="Subjects with a type this session" value={totals.used} tone="bg-emerald-50 text-emerald-700" />
+          <SummaryTile
+            icon={<Layers className="h-5 w-5" />}
+            label="Types not used by any subject"
+            value={totals.unused}
+            tone={totals.unused ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}
           />
+        </div>
+      )}
+
+      <div className="overflow-hidden rounded-xl border border-border bg-card">
+        <div className="flex flex-col gap-3 border-b border-border p-4 sm:flex-row sm:items-center">
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="search"
+              placeholder="Search subject types..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="h-9 w-full rounded-lg bg-muted pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+            />
+          </div>
+          <StatusTabs options={tabs} value={filter} onChange={setFilter} disabled={isLoading} className="sm:ml-auto" />
+        </div>
+
+        {isLoading ? (
+          <div className="px-6">
+            <ListingSkeleton columns={4} rows={4} />
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="flex flex-col items-center gap-3 px-6 py-12 text-center text-sm text-muted-foreground">
+            <Tags className="h-8 w-8" />
+            {search ? "No subject types match your search." : inTrash ? "Trash is empty." : "No subject types yet."}
+            {isAdmin && !inTrash && !search && (
+              <button type="button" onClick={() => setFormItem("new")} className="font-medium text-primary hover:underline">
+                Add the first subject type
+              </button>
+            )}
+          </div>
+        ) : (
+          <ul className="divide-y divide-border">
+            {visible.map((item) => {
+              const total = item.subject_count ?? 0;
+              const session = item.session_subject_count ?? 0;
+              const classes = item.classes ?? [];
+              return (
+                <li key={item.id} className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:gap-4">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium text-foreground">{item.title}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {inTrash ? (
+                        `In trash since ${new Date(item.deleted_at ?? item.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`
+                      ) : total === 0 ? (
+                        "Not used by any subject yet"
+                      ) : (
+                        <>
+                          {plural(session, "subject")} this session
+                          {classes.length > 0 && (
+                            <span title={classes.join(", ")}>
+                              {" "}
+                              · {classes.length <= 4 ? classes.join(", ") : `${classes.slice(0, 4).join(", ")} +${classes.length - 4} more`}
+                            </span>
+                          )}
+                          {total > session && <span> · {total - session} in other sessions</span>}
+                        </>
+                      )}
+                    </p>
+                  </div>
+
+                  {!inTrash && total > 0 && (
+                    <Link to={`${portalBase}/subjects?type=${item.id}`} className="text-xs font-medium text-primary hover:underline">
+                      View subjects →
+                    </Link>
+                  )}
+
+                  {isAdmin && (
+                    <div className="flex gap-0.5">
+                      {inTrash ? (
+                        <>
+                          <IconButton title="Restore" onClick={() => setRestoreItem(item)} className="enabled:hover:text-emerald-600">
+                            <RotateCcw className="h-4 w-4" />
+                          </IconButton>
+                          <IconButton
+                            title="Delete permanently"
+                            onClick={() => setPermanentDeleteItem(item)}
+                            className="enabled:hover:bg-red-50 enabled:hover:text-red-600"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </IconButton>
+                        </>
+                      ) : (
+                        <>
+                          <IconButton title="Rename" onClick={() => setFormItem(item)}>
+                            <Pencil className="h-4 w-4" />
+                          </IconButton>
+                          <IconButton
+                            title={
+                              total > 0
+                                ? `${plural(total, "subject")} use this type. Give them another type on the Subjects page first.`
+                                : "Move to trash"
+                            }
+                            disabled={total > 0}
+                            onClick={() => setDeleteItem(item)}
+                            className="enabled:hover:bg-red-50 enabled:hover:text-red-600"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </IconButton>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        <div className="border-t border-border px-6 py-3 text-sm text-muted-foreground">
+          Showing {visible.length} of {list.length} subject types
         </div>
       </div>
 
-      <FormModal
-        isOpen={addOpen}
-        onClose={() =>
-          setAddOpen(false)
-        }
-        onSubmit={handleAdd}
-        title="Add Subject Type"
-        fields={subjectTypeFields}
-        submitLabel="Add Subject Type"
-      />
-
-      <FormModal
-        isOpen={Boolean(editItem)}
-        onClose={() =>
-          setEditItem(null)
-        }
-        onSubmit={handleEdit}
-        title="Edit Subject Type"
-        fields={subjectTypeFields}
-        initialValues={editInitialValues}
-        submitLabel="Save Changes"
-      />
+      {formItem && (
+        <SubjectTypeForm
+          item={formItem === "new" ? null : formItem}
+          active={active}
+          trash={trash}
+          onClose={() => setFormItem(null)}
+          onRestore={(item) => {
+            setFormItem(null);
+            setRestoreItem(item);
+          }}
+          onSaved={async () => {
+            setFormItem(null);
+            await load();
+          }}
+        />
+      )}
 
       <ConfirmModal
-        isOpen={Boolean(deleteItem)}
-        onClose={() =>
-          setDeleteItem(null)
-        }
-        onConfirm={handleDelete}
-        title="Delete Subject Type"
-        description={`Are you sure you want to move "${
-          deleteItem?.title ?? ""
-        }" to trash? You can restore it later.`}
+        isOpen={!!deleteItem}
+        onClose={() => setDeleteItem(null)}
+        onConfirm={() => runAndReload(() => api.delete(`${API}/delete-subject-type/${deleteItem!.id}`), () => setDeleteItem(null))}
+        title="Move subject type to trash"
+        description={`Move "${deleteItem?.title ?? ""}" to the trash? You can restore it later.`}
         confirmLabel="Move to Trash"
       />
 
       <ConfirmModal
-        isOpen={Boolean(restoreItem)}
-        onClose={() =>
-          setRestoreItem(null)
-        }
-        onConfirm={handleRestore}
-        title="Restore Subject Type"
-        description={`Are you sure you want to restore "${
-          restoreItem?.title ?? ""
-        }"?`}
-        confirmLabel="Restore Subject Type"
+        isOpen={!!restoreItem}
+        onClose={() => setRestoreItem(null)}
+        onConfirm={() => runAndReload(() => api.patch(`${API}/restore-subject-type/${restoreItem!.id}`), () => setRestoreItem(null))}
+        title="Restore subject type"
+        description={`Restore "${restoreItem?.title ?? ""}"? It will be available again when adding subjects.`}
+        confirmLabel="Restore"
       />
 
       <ConfirmModal
-        isOpen={Boolean(
-          permanentDeleteItem,
-        )}
-        onClose={() =>
-          setPermanentDeleteItem(null)
+        isOpen={!!permanentDeleteItem}
+        onClose={() => setPermanentDeleteItem(null)}
+        onConfirm={() =>
+          runAndReload(() => api.delete(`${API}/hard-delete-subject-type/${permanentDeleteItem!.id}`), () => setPermanentDeleteItem(null))
         }
-        onConfirm={handlePermanentDelete}
-        title="Permanently Delete Subject Type"
-        description={`Are you sure you want to permanently delete "${
-          permanentDeleteItem?.title ?? ""
-        }"? This action cannot be undone.`}
+        title="Delete subject type permanently"
+        description={`Permanently delete "${permanentDeleteItem?.title ?? ""}"? This cannot be undone.`}
         confirmLabel="Delete Permanently"
         variant="danger"
       />
     </div>
+  );
+}
+
+function SummaryTile({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: number; tone: string }) {
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-3.5">
+      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${tone}`}>{icon}</div>
+      <div className="min-w-0">
+        <p className="text-xl font-bold leading-tight text-foreground">{value}</p>
+        <p className="truncate text-xs text-muted-foreground">{label}</p>
+      </div>
+    </div>
+  );
+}
+
+function IconButton({
+  title,
+  onClick,
+  disabled = false,
+  className = "",
+  children,
+}: {
+  title: string;
+  onClick: () => void;
+  disabled?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      onClick={disabled ? undefined : onClick}
+      disabled={disabled}
+      className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors enabled:hover:bg-muted enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35 ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function SubjectTypeForm({
+  item,
+  active,
+  trash,
+  onClose,
+  onRestore,
+  onSaved,
+}: {
+  item: SubjectTypeItem | null;
+  active: SubjectTypeItem[];
+  trash: SubjectTypeItem[];
+  onClose: () => void;
+  onRestore: (item: SubjectTypeItem) => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [title, setTitle] = useState(item?.title ?? "");
+  const [saving, setSaving] = useState(false);
+
+  const clean = title.trim().replace(/\s+/g, " ");
+  const activeMatch = active.find((t) => t.id !== item?.id && normal(t.title) === normal(clean));
+  const trashMatch = trash.find((t) => t.id !== item?.id && normal(t.title) === normal(clean));
+  const unchanged = Boolean(item && clean === item.title);
+  const tooLong = clean.length > 100;
+  const blocked = !clean || tooLong || Boolean(activeMatch) || Boolean(trashMatch) || unchanged;
+
+  const suggestions = SUGGESTIONS.filter(
+    (s) => !active.some((t) => normal(t.title) === normal(s)) && !trash.some((t) => normal(t.title) === normal(s)),
+  );
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (blocked) return;
+    setSaving(true);
+    try {
+      if (item) await api.patch(`${API}/update-subject-type/${item.id}`, { title: clean });
+      else await api.post(`${API}/add-subject-type`, { title: clean });
+      await onSaved();
+    } catch {
+      // API client shows the reason; keep the form open.
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const used = item?.subject_count ?? 0;
+
+  return (
+    <Modal isOpen onClose={saving ? () => {} : onClose} title={item ? "Rename Subject Type" : "Add Subject Type"} size="sm">
+      <form onSubmit={submit} className="space-y-4">
+        <label className="block">
+          <span className="mb-1.5 block text-sm font-medium text-foreground">
+            Title <span className="text-red-500">*</span>
+          </span>
+          <input
+            autoFocus
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={120}
+            placeholder="e.g. Compulsory / Core"
+            className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+          />
+          <span className={`mt-1 block text-right text-xs ${tooLong ? "text-red-600" : "text-muted-foreground"}`}>{clean.length}/100</span>
+        </label>
+
+        {!item && suggestions.length > 0 && !clean && (
+          <div>
+            <p className="mb-1.5 text-xs text-muted-foreground">Common types:</p>
+            <div className="flex flex-wrap gap-1.5">
+              {suggestions.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setTitle(s)}
+                  className="rounded-full border border-border px-2.5 py-1 text-xs text-foreground hover:border-[#4a4ebd] hover:bg-[#eef0fd]"
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeMatch && (
+          <div className="flex gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              "{activeMatch.title}" already exists and is used by {plural(activeMatch.subject_count ?? 0, "subject")}.
+            </span>
+          </div>
+        )}
+        {trashMatch && !activeMatch && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span className="flex-1">"{trashMatch.title}" is in the trash.</span>
+            {!item && (
+              <button type="button" onClick={() => onRestore(trashMatch)} className="font-semibold text-[#1a1d70] hover:underline">
+                Restore it
+              </button>
+            )}
+          </div>
+        )}
+        {item && used > 0 && !activeMatch && !trashMatch && (
+          <p className="text-xs text-muted-foreground">The new name will show on all {plural(used, "subject")} that use this type.</p>
+        )}
+
+        <div className="flex justify-end gap-3 border-t border-border pt-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving || blocked}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+          >
+            {saving && <LoaderCircle className="h-4 w-4 animate-spin" />}
+            {item ? "Save" : "Add Subject Type"}
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

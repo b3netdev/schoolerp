@@ -505,7 +505,7 @@ try {
   const subjectsFor = (c, section) => (c.group === "HS" ? SUBJECTS[section] : SUBJECTS[c.group]);
 
   const classSections = []; // { session, cls, section, id, classTeacher, subjects: [{name, id, teacher}] }
-  let subjectOrder = 0;
+
 
   for (const session of SESSIONS) {
     const available = teachers.filter((t) => t.joining_date <= session.start);
@@ -538,7 +538,7 @@ try {
           if (!teacher) throw new Error(`No teacher for ${name} in ${cls.name} ${section} (${session.name})`);
           usedInClass.add(teacher.id);
           teacher.load[session.year] = (teacher.load[session.year] ?? 0) + 1;
-          cs.subjects.push({ name, type, teacher, order: ++subjectOrder });
+          cs.subjects.push({ name, type, teacher, order: cs.subjects.length + 1 }); // 1, 2, 3... per class & section
         }
         classSections.push(cs);
       }

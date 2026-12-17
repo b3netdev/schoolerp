@@ -106,7 +106,6 @@ function App() {
                   }
                 >
                   <Route path="myroutine" element={<MyRoutine />} />
-                  <Route path="marks-entry" element={<MyRoutine />} />
                 </Route>
 
                 <Route

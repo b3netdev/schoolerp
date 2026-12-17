@@ -188,6 +188,38 @@ const normalizeMarksByType = (
   };
 };
 
+
+const EXAM_TYPES: Record<string, string> = { term1: "Term 1", term2: "Term 2", annual: "Annual" };
+
+const getValidExamType = (value: unknown): string => {
+  const examType = String(value ?? "").trim().toLowerCase();
+  if (!EXAM_TYPES[examType]) {
+    throw new AppError("Exam type must be Term 1, Term 2 or Annual.", 400);
+  }
+  return examType;
+};
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Exam dates must fall inside the session they belong to. */
+const ensureInsideSession = async (academicYearId: number, startDate: string, endDate: string) => {
+  const session = await ExamModel.session(academicYearId);
+  if (!session) return;
+  if (startDate < session.start_date || endDate > session.end_date) {
+    throw new AppError(
+      `Exam dates must be inside session ${session.name} (${session.start_date} to ${session.end_date}).`,
+      400,
+    );
+  }
+};
+
+const readDescription = (value: unknown): string | null => {
+  if (value === undefined || value === null) return null;
+  const text = String(value).trim();
+  if (text.length > 1000) throw new AppError("Description must be 1000 characters or fewer.", 400);
+  return text || null;
+};
+
 export class ExamController {
   static getAll = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
@@ -219,53 +251,71 @@ export class ExamController {
     },
   );
 
+  /**
+   * Creates an exam. Send class_ids (array) to create the same exam
+   * for several classes at once; class_id still works for one class.
+   */
   static create = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
-      const name = String(req.body.name ?? "").trim();
-      const examType = String(req.body.exam_type ?? "").trim();
+      const name = String(req.body.name ?? "").trim().replace(/\s+/g, " ");
+      const examType = getValidExamType(req.body.exam_type);
       const markType = getValidMarkType(req.body.mark_type);
       const startDate = getValidDate(req.body.start_date, "Start date");
       const endDate = getValidDate(req.body.end_date, "End date");
+      const academicYearId = getAcademicYearId(req);
 
       if (!name) return next(new AppError("Exam name is required.", 400));
-      if (!examType) return next(new AppError("Exam type is required.", 400));
+      if (name.length > 100) return next(new AppError("Exam name must be 100 characters or fewer.", 400));
 
-      const marksData = normalizeMarksByType(
-        markType,
-        req.body.full_mark,
-        req.body.pass_mark,
-        req.body.grades,
+      const marksData = normalizeMarksByType(markType, req.body.full_mark, req.body.pass_mark, req.body.grades);
+      ensureDateRange(startDate, endDate);
+      await ensureInsideSession(academicYearId, startDate, endDate);
+
+      const rawIds: unknown[] = Array.isArray(req.body.class_ids) ? req.body.class_ids : [req.body.class_id];
+      const classIds = [...new Set(rawIds.map((v) => getValidId(v, "Class")))];
+      if (classIds.length === 0) return next(new AppError("Choose at least one class.", 400));
+
+      const names = await ExamModel.classNames(classIds);
+      const missing = classIds.filter((id) => !names.has(id));
+      if (missing.length) return next(new AppError("One of the selected classes was not found.", 404));
+
+      const clashes: string[] = [];
+      for (const classId of classIds) {
+        const same = await ExamModel.findSameType(classId, academicYearId, examType);
+        if (same) clashes.push(`${names.get(classId)} ("${same.name}")`);
+      }
+      if (clashes.length) {
+        return next(new AppError(
+          `${EXAM_TYPES[examType]} exam already exists for ${clashes.join(", ")}. Edit that exam instead, or untick those classes.`,
+          409,
+        ));
+      }
+
+      const ids = await ExamModel.createMany(
+        {
+          name,
+          exam_type: examType,
+          mark_type: markType,
+          full_mark: marksData.full_mark,
+          pass_mark: marksData.pass_mark,
+          grades: marksData.grades,
+          academic_year_id: academicYearId,
+          start_date: startDate,
+          end_date: endDate,
+          status: req.body.status === undefined ? "draft" : getValidStatus(req.body.status),
+          description: readDescription(req.body.description),
+        } as Omit<CreateExamPayload, "class_id">,
+        classIds,
       );
 
-      ensureDateRange(startDate, endDate);
-
-      const payload: CreateExamPayload = {
-        name,
-        exam_type: examType,
-        mark_type: markType,
-        full_mark: marksData.full_mark,
-        pass_mark: marksData.pass_mark,
-        grades: marksData.grades,
-        class_id: getValidId(req.body.class_id, "Class"),
-        academic_year_id: getAcademicYearId(req),
-        start_date: startDate,
-        end_date: endDate,
-        status:
-          req.body.status === undefined
-            ? "draft"
-            : getValidStatus(req.body.status),
-        description:
-          req.body.description === undefined || req.body.description === null
-            ? null
-            : String(req.body.description).trim(),
-      };
-
-      const exam = await ExamModel.create(payload);
+      const exam = await ExamModel.findById(ids[0]);
 
       res.status(201).json({
         success: true,
-        message: "Exam created successfully.",
-        data: exam,
+        message: ids.length === 1
+          ? `"${name}" created for ${names.get(classIds[0])}.`
+          : `"${name}" created for ${plural(ids.length, "class")}.`,
+        data: ids.length === 1 ? exam : { ids },
       });
     },
   );
@@ -277,67 +327,65 @@ export class ExamController {
 
       if (!existingExam) return next(new AppError("Exam not found.", 404));
 
+      const usage = await ExamModel.usage(id);
       const payload: UpdateExamPayload = {};
 
       if (req.body.name !== undefined) {
-        const name = String(req.body.name).trim();
+        const name = String(req.body.name).trim().replace(/\s+/g, " ");
         if (!name) return next(new AppError("Exam name cannot be empty.", 400));
+        if (name.length > 100) return next(new AppError("Exam name must be 100 characters or fewer.", 400));
         payload.name = name;
       }
 
-      if (req.body.exam_type !== undefined) {
-        const examType = String(req.body.exam_type).trim();
-        if (!examType)
-          return next(new AppError("Exam type cannot be empty.", 400));
-        payload.exam_type = examType;
-      }
-
-      if (req.body.mark_type !== undefined) {
-        payload.mark_type = getValidMarkType(req.body.mark_type);
-      }
+      if (req.body.exam_type !== undefined) payload.exam_type = getValidExamType(req.body.exam_type);
+      if (req.body.mark_type !== undefined) payload.mark_type = getValidMarkType(req.body.mark_type);
 
       if (req.body.class_id !== undefined) {
-        payload.class_id = getValidId(req.body.class_id, "Class");
+        const classId = getValidId(req.body.class_id, "Class");
+        if (classId !== Number(existingExam.class_id)) {
+          if (usage.assignments || usage.marks) {
+            return next(new AppError(
+              `This exam already has ${plural(usage.assignments, "teacher assignment")} and ${plural(usage.marks, "mark")}, so its class can't change. Create a new exam for the other class.`,
+              409,
+            ));
+          }
+          payload.class_id = classId;
+        }
       }
 
-      if (req.body.start_date !== undefined) {
-        payload.start_date = getValidDate(req.body.start_date, "Start date");
-      }
-
-      if (req.body.end_date !== undefined) {
-        payload.end_date = getValidDate(req.body.end_date, "End date");
-      }
-
-      if (req.body.status !== undefined) {
-        payload.status = getValidStatus(req.body.status);
-      }
-
-      if (req.body.description !== undefined) {
-        payload.description =
-          req.body.description === null
-            ? null
-            : String(req.body.description).trim();
-      }
+      if (req.body.start_date !== undefined) payload.start_date = getValidDate(req.body.start_date, "Start date");
+      if (req.body.end_date !== undefined) payload.end_date = getValidDate(req.body.end_date, "End date");
+      if (req.body.status !== undefined) payload.status = getValidStatus(req.body.status);
+      if (req.body.description !== undefined) payload.description = readDescription(req.body.description);
 
       const resolvedMarkType = payload.mark_type ?? existingExam.mark_type;
+
+      if (resolvedMarkType !== existingExam.mark_type && usage.marks) {
+        return next(new AppError(
+          `This exam already has ${plural(usage.marks, "mark")}, so its mark type can't change.`,
+          409,
+        ));
+      }
 
       if (
         req.body.mark_type !== undefined ||
         req.body.full_mark !== undefined ||
+        req.body.pass_mark !== undefined ||
         req.body.grades !== undefined
       ) {
         const marksData = normalizeMarksByType(
           resolvedMarkType,
-          req.body.full_mark !== undefined
-            ? req.body.full_mark
-            : existingExam.full_mark,
-          req.body.pass_mark !== undefined
-            ? req.body.pass_mark
-            : existingExam.pass_mark,
-          req.body.grades !== undefined
-            ? req.body.grades
-            : existingExam.grades,
+          req.body.full_mark !== undefined ? req.body.full_mark : existingExam.full_mark,
+          req.body.pass_mark !== undefined ? req.body.pass_mark : existingExam.pass_mark,
+          req.body.grades !== undefined ? req.body.grades : existingExam.grades,
         );
+
+        if (marksData.full_mark !== null && usage.highest !== null && Number(usage.highest) > Number(marksData.full_mark)) {
+          return next(new AppError(
+            `A student already has ${Number(usage.highest)} in this exam, so the full mark can't be lower than that.`,
+            409,
+          ));
+        }
 
         payload.full_mark = marksData.full_mark;
         payload.pass_mark = marksData.pass_mark;
@@ -345,79 +393,107 @@ export class ExamController {
       }
 
       if (Object.keys(payload).length === 0) {
-        return next(
-          new AppError(
-            "At least one field is required to update an exam.",
-            400,
-          ),
-        );
+        return next(new AppError("At least one field is required to update an exam.", 400));
       }
 
-      ensureDateRange(
-        payload.start_date ??
-          existingExam.start_date.toISOString().slice(0, 10),
-        payload.end_date ?? existingExam.end_date.toISOString().slice(0, 10),
-      );
+      const startDate = payload.start_date ?? existingExam.start_date;
+      const endDate = payload.end_date ?? existingExam.end_date;
+      ensureDateRange(startDate, endDate);
+      if (payload.start_date !== undefined || payload.end_date !== undefined) {
+        await ensureInsideSession(Number(existingExam.academic_year_id), startDate, endDate);
+      }
+
+      const examType = payload.exam_type ?? existingExam.exam_type;
+      const classId = payload.class_id ?? Number(existingExam.class_id);
+      if (payload.exam_type !== undefined || payload.class_id !== undefined) {
+        const same = await ExamModel.findSameType(classId, Number(existingExam.academic_year_id), examType, id);
+        if (same) {
+          return next(new AppError(`That class already has a ${EXAM_TYPES[examType]} exam ("${same.name}").`, 409));
+        }
+      }
 
       const exam = await ExamModel.update(id, payload);
 
       res.status(200).json({
         success: true,
-        message: "Exam updated successfully.",
+        message: `"${exam?.name ?? existingExam.name}" updated.`,
         data: exam,
       });
     },
   );
 
+  /** Moves an exam to the trash, unless teachers or marks are linked to it. */
   static delete = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
-      const exam = await ExamModel.softDelete(
-        getValidId(req.params.id, "Exam"),
-      );
+      const id = getValidId(req.params.id, "Exam");
+      const existing = await ExamModel.findById(id);
+      if (!existing) return next(new AppError("Exam not found or already deleted.", 404));
 
-      if (!exam)
-        return next(new AppError("Exam not found or already deleted.", 404));
+      const usage = await ExamModel.usage(id);
+      if (usage.assignments || usage.marks) {
+        return next(new AppError(
+          `"${existing.name}" (${existing.class_name}) has ${plural(usage.assignments, "teacher assignment")} and ${plural(usage.marks, "mark")}. Mark it as cancelled instead, or remove those first.`,
+          409,
+        ));
+      }
 
-      res
-        .status(200)
-        .json({
-          success: true,
-          message: "Exam moved to trash successfully.",
-          data: exam,
-        });
+      const exam = await ExamModel.softDelete(id);
+      if (!exam) return next(new AppError("Exam not found or already deleted.", 404));
+
+      res.status(200).json({ success: true, message: `"${existing.name}" moved to trash.`, data: exam });
     },
   );
 
   static restore = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
-      const exam = await ExamModel.restore(getValidId(req.params.id, "Exam"));
+      const id = getValidId(req.params.id, "Exam");
+      const trashed = await ExamModel.findAny(id);
+      if (!trashed || !trashed.deleted_at) return next(new AppError("Exam not found in trash.", 404));
 
+      const same = await ExamModel.findSameType(Number(trashed.class_id), Number(trashed.academic_year_id), trashed.exam_type, id);
+      if (same) {
+        return next(new AppError(
+          `${trashed.class_name} already has a ${EXAM_TYPES[trashed.exam_type] ?? trashed.exam_type} exam ("${same.name}"). Remove that one before restoring this.`,
+          409,
+        ));
+      }
+
+      const exam = await ExamModel.restore(id);
       if (!exam) return next(new AppError("Exam not found in trash.", 404));
 
-      res
-        .status(200)
-        .json({
-          success: true,
-          message: "Exam restored successfully.",
-          data: exam,
-        });
+      res.status(200).json({ success: true, message: `"${exam.name}" restored.`, data: exam });
     },
   );
 
+  /** Permanently deletes a trashed exam with nothing linked to it. */
   static hardDelete = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
-      const deleted = await ExamModel.hardDelete(
-        getValidId(req.params.id, "Exam"),
-      );
+      const id = getValidId(req.params.id, "Exam");
+      const trashed = await ExamModel.findAny(id);
+      if (!trashed || !trashed.deleted_at) {
+        return next(new AppError("Exam not found in trash. Move it to the trash first.", 404));
+      }
 
-      if (!deleted) return next(new AppError("Exam not found.", 404));
+      const usage = await ExamModel.usage(id);
+      if (usage.all_assignments || usage.all_marks || usage.marksheets) {
+        return next(new AppError(
+          `"${trashed.name}" is still linked to assignments, marks or marksheets, so it can't be deleted permanently.`,
+          409,
+        ));
+      }
 
-      res
-        .status(200)
-        .json({
-          success: true,
-          message: "Exam permanently deleted successfully.",
-        });
+      try {
+        const deleted = await ExamModel.hardDelete(id);
+        if (!deleted) return next(new AppError("Exam not found in trash.", 404));
+      } catch (error) {
+        const code = (error as { code?: string })?.code;
+        if (code === "23503" || code === "23001") {
+          return next(new AppError(`"${trashed.name}" is still linked to other records.`, 409));
+        }
+        throw error;
+      }
+
+      res.status(200).json({ success: true, message: `"${trashed.name}" deleted permanently.` });
     },
   );
 }

@@ -1,583 +1,295 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  useEffect,
-  useMemo,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from "react";
-import {
+  AlertTriangle,
   CalendarClock,
+  CheckCircle2,
   ClipboardList,
+  Eye,
   LoaderCircle,
-  Plus,
+  Lock,
+  Pencil,
+  RotateCcw,
   Search,
-  X,
+  Sparkles,
+  Trash2,
+  UserCheck,
+  Users,
 } from "lucide-react";
 
+import api from "@/lib/api";
+import { Modal } from "@/components/common/Modal";
+import { ConfirmModal } from "@/components/common/ConfirmModal";
 import { Breadcrumb } from "@/components/common/Breadcrumb";
 import { PageHeader } from "@/components/common/PageHeader";
-import { Pagination } from "@/components/common/Pagination";
-import {
-  StatusTabs,
-  type StatusTabOption,
-} from "@/components/common/StatusTabs";
-import { DataTable, type Column } from "@/components/tables/DataTable";
+import { StatusTabs, type StatusTabOption } from "@/components/common/StatusTabs";
 import { ListingSkeleton } from "@/components/tables/ListingSkeleton";
-import api from "@/lib/api";
-import { useAppDispatch, useAppSelector } from "../../redux/hooks";
-import { setExams, type Exam } from "../../redux/slicers/examSlicer";
-import {
-  removeExamAssignment,
-  resetExamAssignments,
-  setExamAssignments,
-  upsertExamAssignment,
-  type ExamAssignment,
-  type ExamAssignFilter,
-} from "../../redux/slicers/examAssignSlicer";
-import { setTeachers, type Teacher } from "../../redux/slicers/teacherSlice";
+import { useAppSelector } from "../../redux/hooks";
 
-type ModalMode = "create" | "edit" | "view" | null;
+/* ------------------------------------------------------------------ */
+/* Types and helpers                                                   */
+/* ------------------------------------------------------------------ */
 
-type TeacherOption = {
+type Assignment = {
   id: number;
-  first_name: string;
-  last_name?: string | null;
-  employee_code?: string | null;
+  teacher_id: number;
+  teacher_name: string | null;
+  employee_code: string | null;
+  exam_id: number;
+  exam_name: string | null;
+  subject_id: number;
+  subject_name: string | null;
+  class_id: number | null;
+  class_name: string | null;
+  section_name: string | null;
+  section_stream: string | null;
+  assign_till: string | null;
+  marks_count: number;
+  deleted_at: string | null;
 };
 
-type ExamOption = {
-  id: number;
-  name: string;
-  class_id?: number | null;
-  class_ids?: number[] | null;
-};
-
-type SubjectOption = {
+type ExamItem = {
   id: number;
   name: string;
+  class_id: number | null;
+  class_name: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  status: string | null;
 };
 
-type ExamAssignFormValues = {
-  teacher_id: string;
-  exam_id: string;
-  subject_id: string;
-  assign_till: string;
+type Teacher = { id: number; name: string; code: string | null };
+
+type GridRow = {
+  subject_id: number;
+  subject_name: string;
+  section_id: number;
+  section_name: string;
+  section_stream: string | null;
+  assignment_id: number | null;
+  teacher_id: number | null;
+  teacher_name: string | null;
+  assign_till: string | null;
+  marks_count: number;
+  timetable_teacher_id: number | null;
+  timetable_teacher_name: string | null;
 };
 
-const emptyForm: ExamAssignFormValues = {
-  teacher_id: "",
-  exam_id: "",
-  subject_id: "",
-  assign_till: "",
-};
+type View = "exams" | "assignments" | "trash";
 
-const filters: { label: string; value: ExamAssignFilter }[] = [
-  { label: "All", value: "all" },
-  { label: "Trash", value: "trash" },
-];
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-const statusTabs: StatusTabOption<ExamAssignFilter>[] = filters;
-
-const columns: Column[] = [
-  {
-    key: "teacher_name",
-    label: "Teacher",
-    type: "avatar-text",
-  },
-  {
-    key: "employee_code",
-    label: "Employee Code",
-  },
-  {
-    key: "exam_name",
-    label: "Exam",
-  },
-  {
-    key: "subject_name",
-    label: "Subject",
-  },
-  {
-    key: "assign_till_formatted",
-    label: "Assign Till",
-  },
-];
-
-const inputClass =
-  "h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-4 focus:ring-ring/15 disabled:cursor-not-allowed disabled:opacity-60";
-
-const formatDateTime = (value?: string | null) => {
-  if (!value) return "No expiry";
-
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
+const formatDate = (value?: string | null, withTime = false) => {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("en-IN", {
+    day: "numeric",
     month: "short",
     year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value));
+    ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
+  });
 };
 
-const toDateTimeLocal = (value?: string | null) => {
+/** yyyy-MM-ddTHH:mm in local time, for <input type="datetime-local">. */
+const toLocalInput = (value?: string | null) => {
   if (!value) return "";
-
-  const date = new Date(value);
-
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-
-  return `${year}-${month}-${day}T${hours}:${minutes}`;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-const toTeacherList = (payload: unknown): Teacher[] => {
-  if (Array.isArray(payload)) return payload as Teacher[];
-
-  if (
-    payload &&
-    typeof payload === "object" &&
-    Array.isArray((payload as { teachers?: unknown[] }).teachers)
-  ) {
-    return (payload as { teachers: Teacher[] }).teachers;
+/** End of the day, a week after the exam ends: a sensible default marks deadline. */
+const suggestDeadline = (exam?: ExamItem | null) => {
+  const base = exam?.end_date ? new Date(exam.end_date) : new Date();
+  base.setDate(base.getDate() + 7);
+  base.setHours(23, 59, 0, 0);
+  if (base < new Date()) {
+    const soon = new Date();
+    soon.setDate(soon.getDate() + 7);
+    soon.setHours(23, 59, 0, 0);
+    return toLocalInput(soon.toISOString());
   }
-
-  return [];
+  return toLocalInput(base.toISOString());
 };
 
-const toExamList = (payload: unknown): Exam[] => {
-  if (Array.isArray(payload)) return payload as Exam[];
-  return [];
+const deadlineState = (till: string | null): { label: string; tone: string } => {
+  if (!till) return { label: "No deadline", tone: "bg-slate-100 text-slate-600" };
+  const ms = new Date(till).getTime() - Date.now();
+  if (ms < 0) return { label: `Closed ${formatDate(till)}`, tone: "bg-slate-100 text-slate-600" };
+  const days = Math.ceil(ms / 86_400_000);
+  return days <= 3
+    ? { label: `Closes in ${plural(days, "day")}`, tone: "bg-amber-50 text-amber-800" }
+    : { label: `Open till ${formatDate(till)}`, tone: "bg-emerald-50 text-emerald-700" };
 };
 
-const toSubjectList = (payload: unknown): SubjectOption[] => {
-  if (Array.isArray(payload)) return payload as SubjectOption[];
+const sectionText = (name: string | null, stream: string | null) =>
+  `${name ?? "?"}${stream && stream.toLowerCase() !== (name ?? "").toLowerCase() ? ` (${stream})` : ""}`;
 
-  if (
-    payload &&
-    typeof payload === "object" &&
-    Array.isArray((payload as { subjects?: unknown[] }).subjects)
-  ) {
-    return (payload as { subjects: SubjectOption[] }).subjects;
-  }
-
-  return [];
+const STATUS_STYLES: Record<string, string> = {
+  draft: "bg-slate-100 text-slate-600",
+  published: "bg-[#eef0fd] text-[#1a1d70]",
+  completed: "bg-emerald-50 text-emerald-700",
+  cancelled: "bg-red-50 text-red-700",
 };
 
-/**
- * An exam may be assigned to one class (class_id)
- * or multiple classes (class_ids).
- */
-const getExamClassIds = (
-  exam: ExamOption | undefined,
-): number[] => {
-  if (!exam) {
-    return [];
-  }
-
-  const ids = [
-    ...(Array.isArray(exam.class_ids)
-      ? exam.class_ids
-      : []),
-    ...(exam.class_id ? [exam.class_id] : []),
-  ];
-
-  return [
-    ...new Set(
-      ids.filter(
-        (id) =>
-          Number.isInteger(Number(id)) &&
-          Number(id) > 0,
-      ),
-    ),
-  ];
-};
+/* ------------------------------------------------------------------ */
+/* Page                                                                */
+/* ------------------------------------------------------------------ */
 
 export default function ExamAssign() {
-  const dispatch = useAppDispatch();
-  const { user } = useAppSelector((state) => state.auth);
-  const selectedAcademicYearId = useAppSelector(
-    (state) => state.academicYear.selectedAcademicYear?.id,
-  );
-  const teachers = useAppSelector((state) => state.teacher.teachers);
-  const exams = useAppSelector((state) => state.exam.exams);
-  const { assignmentsByFilter, loadedFilters } = useAppSelector(
-    (state) => state.examAssign,
+  const isAdmin = useAppSelector((state) => state.auth.user?.role) === "admin";
+  const sessionName = useAppSelector(
+    (state) => (state as { academicYear?: { selectedAcademicYear?: { name?: string } | null } }).academicYear?.selectedAcademicYear?.name,
   );
 
-  const [filter, setFilter] = useState<ExamAssignFilter>("all");
-  const assignments = assignmentsByFilter[filter];
-  const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
-
-  const [modalMode, setModalMode] = useState<ModalMode>(null);
-  const [selectedAssignment, setSelectedAssignment] =
-    useState<ExamAssignment | null>(null);
-  const [form, setForm] = useState<ExamAssignFormValues>(emptyForm);
-
+  const [view, setView] = useState<View>("exams");
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [trash, setTrash] = useState<Assignment[]>([]);
+  const [exams, setExams] = useState<ExamItem[]>([]);
+  const [subjectCounts, setSubjectCounts] = useState<Map<number, number>>(new Map());
+  const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [isSaving, setIsSaving] = useState(false);
-  const [isLoadingOptions, setIsLoadingOptions] = useState(false);
-  const [error, setError] = useState("");
 
-  const canManage = user?.role === "admin";
+  const [search, setSearch] = useState("");
+  const [classFilter, setClassFilter] = useState("");
+  const [deadlineFilter, setDeadlineFilter] = useState<"" | "open" | "closed">("");
 
-  const getErrorMessage = (requestError: unknown, fallback: string) => {
-    const apiError = requestError as {
-      response?: { data?: { message?: string } };
-    };
+  const [gridExam, setGridExam] = useState<ExamItem | null>(null);
+  const [editItem, setEditItem] = useState<Assignment | null>(null);
+  const [viewItem, setViewItem] = useState<Assignment | null>(null);
+  const [deleteItem, setDeleteItem] = useState<Assignment | null>(null);
+  const [restoreItem, setRestoreItem] = useState<Assignment | null>(null);
+  const [permanentDeleteItem, setPermanentDeleteItem] = useState<Assignment | null>(null);
 
-    return apiError.response?.data?.message ?? fallback;
-  };
-
-  const fetchAssignments = async (
-    nextFilter: ExamAssignFilter = filter,
-  ) => {
+  const load = useCallback(async () => {
+    setIsLoading(true);
     try {
-      setIsLoading(true);
-      setError("");
+      const [live, trashed, examList, teacherList, subjectList] = await Promise.all([
+        api.get("/exam-assign", { params: { status: "all" } }),
+        api.get("/exam-assign", { params: { status: "trash" } }),
+        api.post("/exam/get-exams?status=all", {}),
+        api.get("/teacher/get-teachers", { params: { status: "active", page: 1, limit: 1000 } }),
+        api.get("/subjects/get-subjects", { params: { status: "all", page: 1, limit: 500 } }),
+      ]);
+      setAssignments(live.data?.data ?? []);
+      setTrash(trashed.data?.data ?? []);
+      setExams(Array.isArray(examList.data?.data) ? examList.data.data : []);
 
-      // Only status is sent through query.
-      // academic_year_id comes automatically from JWT middleware.
-      const result = await api.get("/exam-assign", {
-        params: { status: nextFilter },
-      });
+      const tData = teacherList.data?.data;
+      const tRows: Record<string, unknown>[] = Array.isArray(tData) ? tData : Array.isArray(tData?.teachers) ? tData.teachers : [];
+      setTeachers(
+        tRows
+          .map((t) => ({
+            id: Number(t.id),
+            name: `${String(t.first_name ?? "")} ${String(t.last_name ?? "")}`.trim(),
+            code: (t.employee_code as string | null) ?? null,
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      );
 
-      dispatch(
-        setExamAssignments({
-          filter: nextFilter,
-          assignments: result.data?.data ?? [],
-        }),
-      );
-    } catch (requestError) {
-      setError(
-        getErrorMessage(requestError, "Unable to fetch exam assignments."),
-      );
-      dispatch(
-        setExamAssignments({
-          filter: nextFilter,
-          assignments: [],
-        }),
-      );
+      // Subjects per class: how many papers each exam needs.
+      const counts = new Map<number, number>();
+      for (const s of (subjectList.data?.data?.subjects ?? []) as { class_id: number | null }[]) {
+        if (s.class_id) counts.set(Number(s.class_id), (counts.get(Number(s.class_id)) ?? 0) + 1);
+      }
+      setSubjectCounts(counts);
+    } catch (error) {
+      console.error("Failed to load exam assignments:", error);
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const fetchOptions = async () => {
-    try {
-      setIsLoadingOptions(true);
-      setError("");
-
-      const requests: Promise<void>[] = [];
-
-      if (teachers.length === 0) {
-        requests.push(
-          api
-            .get("/teacher/get-teachers", {
-              params: { status: "active", page: 1, limit: 1000 },
-            })
-            .then((result) => {
-              dispatch(setTeachers(toTeacherList(result.data?.data)));
-            }),
-        );
-      }
-
-      if (exams.length === 0) {
-        requests.push(
-          api
-            .post("/exam/get-exams?status=all", {
-              default_academic_session: selectedAcademicYearId,
-            })
-            .then((result) => {
-              dispatch(setExams(toExamList(result.data?.data)));
-            }),
-        );
-      }
-
-      if (requests.length === 0) {
-        return;
-      }
-
-      await Promise.all(requests);
-    } catch (requestError) {
-      setError(
-        getErrorMessage(
-          requestError,
-          "Unable to load teacher, exam, or subject data.",
-        ),
-      );
-    } finally {
-      setIsLoadingOptions(false);
-    }
-  };
+  }, []);
 
   useEffect(() => {
-    dispatch(resetExamAssignments());
-    setPage(1);
-  }, [dispatch, selectedAcademicYearId]);
+    void load();
+  }, [load]);
 
-  useEffect(() => {
-    if (!selectedAcademicYearId) {
-      setIsLoading(false);
-      return;
-    }
-
-    if (!loadedFilters[filter]) {
-      void fetchAssignments(filter);
-      return;
-    }
-
-    setIsLoading(false);
-  }, [filter, loadedFilters, selectedAcademicYearId]);
-
-  useEffect(() => {
-    if (
-      canManage &&
-      selectedAcademicYearId &&
-      (teachers.length === 0 || exams.length === 0)
-    ) {
-      void fetchOptions();
-    }
-  }, [
-    canManage,
-    exams.length,
-    selectedAcademicYearId,
-    teachers.length,
-  ]);
-
-  const visibleAssignments = useMemo(() => {
-    const query = search.trim().toLowerCase();
-
-    if (!query) return assignments;
-
-    return assignments.filter((assignment) =>
-      [
-        assignment.teacher_name,
-        assignment.employee_code,
-        assignment.exam_name,
-        assignment.subject_name,
-      ].some((value) => String(value || "").toLowerCase().includes(query)),
-    );
-  }, [assignments, search]);
-
-  const paginatedAssignments = useMemo(
-    () => visibleAssignments.slice((page - 1) * 10, page * 10),
-    [page, visibleAssignments],
-  );
-
-  const tableData = useMemo(
-    () =>
-      paginatedAssignments.map((assignment) => ({
-        ...assignment,
-        teacher_name: assignment.teacher_name || "—",
-        employee_code: assignment.employee_code || "—",
-        exam_name: assignment.exam_name || "—",
-        subject_name: assignment.subject_name || "—",
-        assign_till_formatted: formatDateTime(assignment.assign_till),
-      })),
-    [paginatedAssignments],
-  );
-
-  const closeModal = () => {
-    setModalMode(null);
-    setSelectedAssignment(null);
-    setForm(emptyForm);
-    setError("");
-  };
-
-  const openCreate = () => {
-    setSelectedAssignment(null);
-    setForm(emptyForm);
-    setError("");
-    setModalMode("create");
-  };
-
-  const openEdit = (assignment: ExamAssignment) => {
-    setSelectedAssignment(assignment);
-
-    setForm({
-      teacher_id: String(assignment.teacher_id),
-      exam_id: String(assignment.exam_id),
-      subject_id: String(assignment.subject_id),
-      assign_till: toDateTimeLocal(assignment.assign_till),
+  /* Exams with progress ------------------------------------------------ */
+  const examRows = useMemo(() => {
+    const byExam = new Map<number, Assignment[]>();
+    for (const a of assignments) byExam.set(a.exam_id, [...(byExam.get(a.exam_id) ?? []), a]);
+    return exams.map((exam) => {
+      const list = byExam.get(exam.id) ?? [];
+      const needed = exam.class_id ? subjectCounts.get(Number(exam.class_id)) ?? 0 : 0;
+      const open = list.filter((a) => !a.assign_till || new Date(a.assign_till) > new Date()).length;
+      return {
+        exam,
+        assigned: list.length,
+        needed,
+        open,
+        marks: list.reduce((sum, a) => sum + a.marks_count, 0),
+        teachers: new Set(list.map((a) => a.teacher_id)).size,
+      };
     });
+  }, [exams, assignments, subjectCounts]);
 
-    setError("");
-    setModalMode("edit");
-  };
+  const classOptions = useMemo(
+    () =>
+      Array.from(new Map(exams.filter((e) => e.class_id).map((e) => [String(e.class_id), e.class_name ?? ""])).entries()).map(([id, name]) => ({
+        id,
+        name,
+      })),
+    [exams],
+  );
 
-  const openView = (assignment: ExamAssignment) => {
-    setSelectedAssignment(assignment);
-    setError("");
-    setModalMode("view");
-  };
+  const keyword = search.trim().toLowerCase();
 
-  const updateField = <Key extends keyof ExamAssignFormValues>(
-    field: Key,
-    value: ExamAssignFormValues[Key],
-  ) => {
-    setForm((current) => ({
-      ...current,
-      [field]: value,
-    }));
-  };
+  const visibleExams = useMemo(
+    () =>
+      examRows.filter(
+        (r) =>
+          (!classFilter || String(r.exam.class_id) === classFilter) &&
+          (!keyword || `${r.exam.name} ${r.exam.class_name ?? ""}`.toLowerCase().includes(keyword)),
+      ),
+    [examRows, classFilter, keyword],
+  );
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setError("");
-
-    if (!form.teacher_id || !form.exam_id || !form.subject_id) {
-      setError("Teacher, exam, and subject are required.");
-      return;
-    }
-
-    // Do not send academic_year_id.
-    const payload = {
-      teacher_id: Number(form.teacher_id),
-      exam_id: Number(form.exam_id),
-      subject_id: Number(form.subject_id),
-      assign_till: form.assign_till || null,
-    };
-
-    try {
-      setIsSaving(true);
-
-      if (modalMode === "create") {
-        const result = await api.post("/exam-assign", payload);
-        const createdAssignment = result.data?.data as ExamAssignment | undefined;
-
-        if (createdAssignment) {
-          dispatch(upsertExamAssignment(createdAssignment));
+  const filterAssignments = useCallback(
+    (list: Assignment[]) =>
+      list.filter((a) => {
+        if (classFilter && String(a.class_id) !== classFilter) return false;
+        if (deadlineFilter) {
+          const closed = Boolean(a.assign_till && new Date(a.assign_till) < new Date());
+          if (deadlineFilter === "open" && closed) return false;
+          if (deadlineFilter === "closed" && !closed) return false;
         }
-      }
-
-      if (modalMode === "edit" && selectedAssignment) {
-        const result = await api.patch(
-          `/exam-assign/${selectedAssignment.id}`,
-          payload,
+        if (!keyword) return true;
+        return [a.teacher_name, a.employee_code, a.exam_name, a.subject_name, a.class_name, a.section_name].some((v) =>
+          (v ?? "").toLowerCase().includes(keyword),
         );
-        const updatedAssignment = result.data?.data as ExamAssignment | undefined;
+      }),
+    [classFilter, deadlineFilter, keyword],
+  );
 
-        if (updatedAssignment) {
-          dispatch(upsertExamAssignment(updatedAssignment));
-        }
-      }
+  const visibleAssignments = useMemo(() => filterAssignments(assignments), [assignments, filterAssignments]);
+  const visibleTrash = useMemo(() => filterAssignments(trash), [trash, filterAssignments]);
 
-      closeModal();
-    } catch (requestError) {
-      setError(
-        getErrorMessage(requestError, "Unable to save exam assignment."),
-      );
+  const totals = useMemo(() => {
+    const incomplete = examRows.filter((r) => r.needed > 0 && r.assigned < r.needed && r.exam.status !== "cancelled").length;
+    return {
+      assignments: assignments.length,
+      open: assignments.filter((a) => !a.assign_till || new Date(a.assign_till) > new Date()).length,
+      incomplete,
+      teachers: new Set(assignments.map((a) => a.teacher_id)).size,
+    };
+  }, [assignments, examRows]);
+
+  const tabs: StatusTabOption<View>[] = [
+    { value: "exams", label: "By exam", count: exams.length },
+    { value: "assignments", label: "All assignments", count: assignments.length },
+    { value: "trash", label: "Trash", count: trash.length },
+  ];
+
+  const runAndReload = async (work: () => Promise<unknown>, close: () => void) => {
+    try {
+      await work();
+      await load();
+    } catch {
+      // API client shows the reason.
     } finally {
-      setIsSaving(false);
+      close();
     }
-  };
-
-  const handleSoftDelete = async (assignment: ExamAssignment) => {
-    if (
-      !window.confirm(
-        `Move "${assignment.exam_name || "this assignment"}" to trash?`,
-      )
-    ) {
-      return;
-    }
-
-    try {
-      setError("");
-
-      const result = await api.delete(`/exam-assign/${assignment.id}`);
-      const deletedAssignment = result.data?.data as ExamAssignment | undefined;
-
-      if (deletedAssignment) {
-        dispatch(upsertExamAssignment(deletedAssignment));
-      } else {
-        dispatch(removeExamAssignment(assignment.id));
-      }
-    } catch (requestError) {
-      setError(
-        getErrorMessage(requestError, "Unable to delete exam assignment."),
-      );
-    }
-  };
-
-  const handleRestore = async (assignment: ExamAssignment) => {
-    try {
-      setError("");
-
-      const result = await api.patch(`/exam-assign/${assignment.id}/restore`);
-      const restoredAssignment = result.data?.data as ExamAssignment | undefined;
-
-      if (restoredAssignment) {
-        dispatch(upsertExamAssignment(restoredAssignment));
-      } else {
-        dispatch(removeExamAssignment(assignment.id));
-      }
-    } catch (requestError) {
-      setError(
-        getErrorMessage(requestError, "Unable to restore exam assignment."),
-      );
-    }
-  };
-
-  const handleHardDelete = async (assignment: ExamAssignment) => {
-    if (
-      !window.confirm(
-        `Permanently delete "${assignment.exam_name || "this assignment"}"? This cannot be undone.`,
-      )
-    ) {
-      return;
-    }
-
-    try {
-      setError("");
-
-      await api.delete(`/exam-assign/${assignment.id}/hard-delete`);
-      dispatch(removeExamAssignment(assignment.id));
-    } catch (requestError) {
-      setError(
-        getErrorMessage(
-          requestError,
-          "Unable to permanently delete exam assignment.",
-        ),
-      );
-    }
-  };
-
-  const getAssignmentFromRow = (row: Record<string, unknown>) => {
-    const id = Number(row.id);
-
-    return assignments.find((assignment) => assignment.id === id) ?? null;
-  };
-
-  const handleViewClick = (row: Record<string, unknown>) => {
-    const assignment = getAssignmentFromRow(row);
-
-    if (assignment) openView(assignment);
-  };
-
-  const handleEditClick = (row: Record<string, unknown>) => {
-    const assignment = getAssignmentFromRow(row);
-
-    if (assignment) openEdit(assignment);
-  };
-
-  const handleDeleteClick = (row: Record<string, unknown>) => {
-    const assignment = getAssignmentFromRow(row);
-
-    if (assignment) void handleSoftDelete(assignment);
-  };
-
-  const handleRestoreClick = (row: Record<string, unknown>) => {
-    const assignment = getAssignmentFromRow(row);
-
-    if (assignment) void handleRestore(assignment);
-  };
-
-  const handlePermanentDeleteClick = (row: Record<string, unknown>) => {
-    const assignment = getAssignmentFromRow(row);
-
-    if (assignment) void handleHardDelete(assignment);
   };
 
   return (
@@ -586,485 +298,722 @@ export default function ExamAssign() {
 
       <PageHeader
         title="Exam Assignment"
-        description={`${assignments.length} assignment records`}
-        action={
-          canManage ? (
-            <button
-              type="button"
-              onClick={openCreate}
-              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-            >
-              <Plus className="size-4" />
-              Assign Exam
-            </button>
-          ) : undefined
-        }
+        description={`Choose which teacher enters marks for each subject of an exam${sessionName ? ` (${sessionName})` : ""}. Teachers can enter marks only for their assigned subjects, until the deadline.`}
       />
 
+      {!isLoading && (
+        <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <SummaryTile icon={<ClipboardList className="h-5 w-5" />} label="Assignments" value={totals.assignments} tone="bg-[#eef0fd] text-[#1a1d70]" />
+          <SummaryTile icon={<CalendarClock className="h-5 w-5" />} label="Open for marks entry" value={totals.open} tone="bg-emerald-50 text-emerald-700" />
+          <SummaryTile
+            icon={<AlertTriangle className="h-5 w-5" />}
+            label="Exams missing teachers"
+            value={totals.incomplete}
+            tone={totals.incomplete ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}
+          />
+          <SummaryTile icon={<Users className="h-5 w-5" />} label="Teachers assigned" value={totals.teachers} tone="bg-violet-50 text-violet-700" />
+        </div>
+      )}
+
       <div className="overflow-hidden rounded-xl border border-border bg-card">
-        <div className="border-b border-border p-5">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-center">
-            <div className="relative max-w-sm">
-              <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-
-              <input
-                type="search"
-                placeholder="Search teacher, exam, subject..."
-                value={search}
-                onChange={(event) => {
-                  setSearch(event.target.value);
-                  setPage(1);
-                }}
-                className="h-9 w-full rounded-lg bg-muted pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-              />
-            </div>
-
-            <StatusTabs
-              options={statusTabs}
-              value={filter}
-              onChange={(value: ExamAssignFilter) => {
-                setFilter(value);
-                setPage(1);
-              }}
-              disabled={isLoading}
-              className="lg:ml-auto"
+        <div className="flex flex-col gap-3 border-b border-border p-4 xl:flex-row xl:items-center xl:gap-4">
+          <div className="relative w-full xl:max-w-xs">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="search"
+              placeholder={view === "exams" ? "Search exam or class..." : "Search teacher, subject, exam, class..."}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="h-9 w-full rounded-lg bg-muted pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
             />
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={classFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+              aria-label="Filter by class"
+              className="h-9 rounded-lg border border-border bg-background px-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+            >
+              <option value="">All classes</option>
+              {classOptions.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            {view !== "exams" && (
+              <select
+                value={deadlineFilter}
+                onChange={(e) => setDeadlineFilter(e.target.value as "" | "open" | "closed")}
+                aria-label="Filter by deadline"
+                className="h-9 rounded-lg border border-border bg-background px-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+              >
+                <option value="">Any deadline</option>
+                <option value="open">Open</option>
+                <option value="closed">Closed</option>
+              </select>
+            )}
+          </div>
+          <StatusTabs options={tabs} value={view} onChange={setView} disabled={isLoading} className="xl:ml-auto" />
         </div>
 
-        {error && (
-          <div
-            role="alert"
-            className="mx-6 mt-5 flex items-center justify-between rounded-lg border border-destructive/20 bg-destructive/10 px-3 py-2.5 text-sm text-destructive"
-          >
-            <span>{error}</span>
-
-            <button
-              type="button"
-              onClick={() => setError("")}
-              className="rounded p-1 transition hover:bg-destructive/10"
-              aria-label="Close error"
-            >
-              <X className="size-4" />
-            </button>
+        {isLoading ? (
+          <div className="px-6">
+            <ListingSkeleton columns={5} rows={8} />
           </div>
+        ) : view === "exams" ? (
+          visibleExams.length === 0 ? (
+            <EmptyState text={keyword || classFilter ? "No exams match the filters." : "No exams in this session yet. Create exams first."} />
+          ) : (
+            <ul className="divide-y divide-border">
+              {visibleExams.map(({ exam, assigned, needed, open, marks, teachers: teacherCount }) => {
+                const missing = Math.max(0, needed - assigned);
+                const pct = needed ? Math.round((Math.min(assigned, needed) / needed) * 100) : 0;
+                return (
+                  <li key={exam.id} className="flex flex-col gap-3 px-5 py-3.5 transition-colors hover:bg-muted/30 lg:flex-row lg:items-center lg:gap-5">
+                    <div className="min-w-0 lg:w-72">
+                      <div className="flex items-center gap-2">
+                        <p className="truncate text-sm font-semibold text-foreground">{exam.name}</p>
+                        {exam.status && (
+                          <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize ${STATUS_STYLES[exam.status] ?? STATUS_STYLES.draft}`}>
+                            {exam.status}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {exam.class_name ?? "No class"} · {formatDate(exam.start_date)} – {formatDate(exam.end_date)}
+                      </p>
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="mb-1 flex items-center justify-between text-xs">
+                        <span className={missing ? "font-medium text-amber-700" : "font-medium text-emerald-700"}>
+                          {needed === 0
+                            ? "No subjects in this class"
+                            : missing
+                              ? `${assigned} of ${needed} subjects assigned · ${missing} missing`
+                              : `All ${needed} subjects assigned`}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {plural(teacherCount, "teacher")} · {marks} marks · {open} open
+                        </span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                        <div className={`h-full rounded-full ${missing ? "bg-amber-500" : "bg-emerald-500"}`} style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setGridExam(exam)}
+                        disabled={!exam.class_id || needed === 0}
+                        className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:border-[#4a4ebd] hover:text-[#1a1d70] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <UserCheck className="h-4 w-4" />
+                        {assigned ? "Manage teachers" : "Assign teachers"}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )
+        ) : (
+          <AssignmentList
+            items={view === "trash" ? visibleTrash : visibleAssignments}
+            inTrash={view === "trash"}
+            isAdmin={isAdmin}
+            emptyText={
+              view === "trash" ? "Trash is empty." : keyword || classFilter || deadlineFilter ? "No assignments match the filters." : "No assignments yet."
+            }
+            onView={setViewItem}
+            onEdit={setEditItem}
+            onDelete={setDeleteItem}
+            onRestore={setRestoreItem}
+            onPermanentDelete={setPermanentDeleteItem}
+          />
         )}
 
-        <div className="px-6">
-          {isLoading ? (
-            <ListingSkeleton columns={columns.length} rows={10} />
-          ) : (
-            <DataTable
-              columns={columns}
-              data={tableData as Record<string, unknown>[]}
-              onView={handleViewClick}
-              onEdit={
-                canManage && filter !== "trash"
-                  ? handleEditClick
-                  : undefined
-              }
-              onDelete={
-                canManage && filter !== "trash"
-                  ? handleDeleteClick
-                  : undefined
-              }
-              onRestore={
-                canManage && filter === "trash"
-                  ? handleRestoreClick
-                  : undefined
-              }
-              onPermanentDelete={
-                canManage && filter === "trash"
-                  ? handlePermanentDeleteClick
-                  : undefined
-              }
-            />
-          )}
-        </div>
-
-        <div className="flex items-center justify-between border-t border-border px-6 py-4">
-          <span className="text-sm text-muted-foreground">
-            Showing {paginatedAssignments.length} of{" "}
-            {visibleAssignments.length} assignments
-          </span>
-
-          <Pagination
-            currentPage={page}
-            totalPages={Math.max(
-              1,
-              Math.ceil(visibleAssignments.length / 10),
-            )}
-            onPageChange={setPage}
-          />
+        <div className="border-t border-border px-6 py-3 text-sm text-muted-foreground">
+          {view === "exams"
+            ? `Showing ${visibleExams.length} of ${exams.length} exams`
+            : `Showing ${(view === "trash" ? visibleTrash : visibleAssignments).length} of ${(view === "trash" ? trash : assignments).length} assignments`}
         </div>
       </div>
 
-      {modalMode && (
-        <ExamAssignModal
-          mode={modalMode}
-          assignment={selectedAssignment}
-          form={form}
-          error={error}
-          isSaving={isSaving}
-          isLoadingOptions={isLoadingOptions}
+      {gridExam && (
+        <ExamGridModal
+          exam={gridExam}
           teachers={teachers}
-          exams={exams}
-          onClose={closeModal}
-          onSubmit={handleSubmit}
-          onChange={updateField}
+          onClose={() => setGridExam(null)}
+          onSaved={async () => {
+            setGridExam(null);
+            await load();
+          }}
         />
+      )}
+
+      {editItem && (
+        <EditAssignmentModal
+          item={editItem}
+          teachers={teachers}
+          onClose={() => setEditItem(null)}
+          onSaved={async () => {
+            setEditItem(null);
+            await load();
+          }}
+        />
+      )}
+
+      <Modal isOpen={!!viewItem} onClose={() => setViewItem(null)} title="Assignment Details">
+        {viewItem && <AssignmentDetails item={viewItem} />}
+      </Modal>
+
+      <ConfirmModal
+        isOpen={!!deleteItem}
+        onClose={() => setDeleteItem(null)}
+        onConfirm={() => runAndReload(() => api.delete(`/exam-assign/${deleteItem!.id}`), () => setDeleteItem(null))}
+        title="Remove assignment"
+        description={`Remove ${deleteItem?.teacher_name ?? ""} from ${deleteItem?.subject_name ?? ""} (${deleteItem?.class_name ?? ""} ${deleteItem?.section_name ?? ""}) for "${deleteItem?.exam_name ?? ""}"? It goes to the trash.`}
+        confirmLabel="Move to Trash"
+      />
+
+      <ConfirmModal
+        isOpen={!!restoreItem}
+        onClose={() => setRestoreItem(null)}
+        onConfirm={() => runAndReload(() => api.patch(`/exam-assign/${restoreItem!.id}/restore`), () => setRestoreItem(null))}
+        title="Restore assignment"
+        description={`Restore ${restoreItem?.teacher_name ?? ""} for ${restoreItem?.subject_name ?? ""} ("${restoreItem?.exam_name ?? ""}")?`}
+        confirmLabel="Restore"
+      />
+
+      <ConfirmModal
+        isOpen={!!permanentDeleteItem}
+        onClose={() => setPermanentDeleteItem(null)}
+        onConfirm={() =>
+          runAndReload(() => api.delete(`/exam-assign/${permanentDeleteItem!.id}/hard-delete`), () => setPermanentDeleteItem(null))
+        }
+        title="Delete permanently"
+        description="Permanently delete this assignment? This cannot be undone."
+        confirmLabel="Delete Permanently"
+        variant="danger"
+      />
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Pieces                                                              */
+/* ------------------------------------------------------------------ */
+
+function SummaryTile({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: number; tone: string }) {
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-3.5">
+      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${tone}`}>{icon}</div>
+      <div className="min-w-0">
+        <p className="text-xl font-bold leading-tight text-foreground">{value}</p>
+        <p className="truncate text-xs text-muted-foreground">{label}</p>
+      </div>
+    </div>
+  );
+}
+
+function IconButton({
+  title,
+  onClick,
+  disabled = false,
+  className = "",
+  children,
+}: {
+  title: string;
+  onClick: () => void;
+  disabled?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      onClick={disabled ? undefined : onClick}
+      disabled={disabled}
+      className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors enabled:hover:bg-muted enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35 ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function EmptyState({ text }: { text: string }) {
+  return (
+    <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
+      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
+        <ClipboardList className="h-6 w-6 text-muted-foreground" />
+      </div>
+      <p className="text-sm text-muted-foreground">{text}</p>
+    </div>
+  );
+}
+
+function AssignmentList({
+  items,
+  inTrash,
+  isAdmin,
+  emptyText,
+  onView,
+  onEdit,
+  onDelete,
+  onRestore,
+  onPermanentDelete,
+}: {
+  items: Assignment[];
+  inTrash: boolean;
+  isAdmin: boolean;
+  emptyText: string;
+  onView: (a: Assignment) => void;
+  onEdit: (a: Assignment) => void;
+  onDelete: (a: Assignment) => void;
+  onRestore: (a: Assignment) => void;
+  onPermanentDelete: (a: Assignment) => void;
+}) {
+  const [limit, setLimit] = useState(100);
+  if (items.length === 0) return <EmptyState text={emptyText} />;
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left text-sm">
+        <thead className="bg-muted/50 text-xs uppercase tracking-wide text-muted-foreground">
+          <tr>
+            <th className="px-5 py-2.5 font-medium">Class &amp; section</th>
+            <th className="px-3 py-2.5 font-medium">Subject</th>
+            <th className="px-3 py-2.5 font-medium">Exam</th>
+            <th className="px-3 py-2.5 font-medium">Teacher</th>
+            <th className="px-3 py-2.5 font-medium">Marks entry</th>
+            <th className="px-3 py-2.5 text-right font-medium">Marks</th>
+            <th className="px-5 py-2.5" />
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border">
+          {items.slice(0, limit).map((a) => {
+            const deadline = deadlineState(a.assign_till);
+            return (
+              <tr key={a.id} className="hover:bg-muted/30">
+                <td className="whitespace-nowrap px-5 py-2.5">
+                  <span className="font-medium text-foreground">{a.class_name}</span>{" "}
+                  <span className="text-muted-foreground">· {sectionText(a.section_name, a.section_stream)}</span>
+                </td>
+                <td className="px-3 py-2.5 font-medium text-foreground">{a.subject_name}</td>
+                <td className="px-3 py-2.5 text-muted-foreground">{a.exam_name}</td>
+                <td className="px-3 py-2.5">
+                  <span className="text-foreground">{a.teacher_name?.trim()}</span>
+                  {a.employee_code && <span className="ml-1 text-xs text-muted-foreground">{a.employee_code}</span>}
+                </td>
+                <td className="px-3 py-2.5">
+                  <span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${deadline.tone}`}>{deadline.label}</span>
+                </td>
+                <td className="px-3 py-2.5 text-right text-foreground">{a.marks_count}</td>
+                <td className="px-5 py-2.5">
+                  <div className="flex justify-end gap-0.5">
+                    {inTrash ? (
+                      isAdmin && (
+                        <>
+                          <IconButton title="Restore" onClick={() => onRestore(a)} className="enabled:hover:text-emerald-600">
+                            <RotateCcw className="h-4 w-4" />
+                          </IconButton>
+                          <IconButton
+                            title={a.marks_count ? "Marks are still linked; can't delete permanently" : "Delete permanently"}
+                            onClick={() => onPermanentDelete(a)}
+                            disabled={a.marks_count > 0}
+                            className="enabled:hover:bg-red-50 enabled:hover:text-red-600"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </IconButton>
+                        </>
+                      )
+                    ) : (
+                      <>
+                        <IconButton title="View" onClick={() => onView(a)}>
+                          <Eye className="h-4 w-4" />
+                        </IconButton>
+                        {isAdmin && (
+                          <>
+                            <IconButton title="Change teacher or deadline" onClick={() => onEdit(a)}>
+                              <Pencil className="h-4 w-4" />
+                            </IconButton>
+                            <IconButton
+                              title={a.marks_count ? `Has ${plural(a.marks_count, "mark")}. Change the teacher instead.` : "Remove"}
+                              onClick={() => onDelete(a)}
+                              disabled={a.marks_count > 0}
+                              className="enabled:hover:bg-red-50 enabled:hover:text-red-600"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </IconButton>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {items.length > limit && (
+        <div className="border-t border-border p-3 text-center">
+          <button type="button" onClick={() => setLimit((n) => n + 200)} className="text-sm font-medium text-primary hover:underline">
+            Show more ({items.length - limit} left)
+          </button>
+        </div>
       )}
     </div>
   );
 }
 
-function ExamAssignModal({
-  mode,
-  assignment,
-  form,
-  error,
-  isSaving,
-  isLoadingOptions,
+function AssignmentDetails({ item }: { item: Assignment }) {
+  const deadline = deadlineState(item.assign_till);
+  const rows: [string, React.ReactNode][] = [
+    ["Teacher", `${item.teacher_name?.trim() ?? "—"}${item.employee_code ? ` (${item.employee_code})` : ""}`],
+    ["Exam", item.exam_name ?? "—"],
+    ["Class & section", `${item.class_name ?? "—"} · ${sectionText(item.section_name, item.section_stream)}`],
+    ["Subject", item.subject_name ?? "—"],
+    ["Marks entry", <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${deadline.tone}`}>{deadline.label}</span>],
+    ["Deadline", formatDate(item.assign_till, true)],
+    ["Marks entered", String(item.marks_count)],
+  ];
+  return (
+    <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+      {rows.map(([label, value]) => (
+        <div key={label} className="rounded-lg bg-muted/40 p-3">
+          <dt className="text-xs text-muted-foreground">{label}</dt>
+          <dd className="mt-0.5 font-medium text-foreground">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function TeacherSelect({
+  value,
   teachers,
-  exams,
-  onClose,
-  onSubmit,
   onChange,
+  disabled,
+  allowEmpty = true,
 }: {
-  mode: ModalMode;
-  assignment: ExamAssignment | null;
-  form: ExamAssignFormValues;
-  error: string;
-  isSaving: boolean;
-  isLoadingOptions: boolean;
-  teachers: TeacherOption[];
-  exams: ExamOption[];
-  onClose: () => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  onChange: <Key extends keyof ExamAssignFormValues>(
-    field: Key,
-    value: ExamAssignFormValues[Key],
-  ) => void;
+  value: number | null;
+  teachers: Teacher[];
+  onChange: (id: number | null) => void;
+  disabled?: boolean;
+  allowEmpty?: boolean;
 }) {
-  const [examSubjects, setExamSubjects] = useState<
-    SubjectOption[]
-  >([]);
-  const [isLoadingSubjects, setIsLoadingSubjects] =
-    useState(false);
-
-  const isView = mode === "view";
-
-  const selectedExam = useMemo(
-    () =>
-      exams.find(
-        (exam) =>
-          exam.id === Number(form.exam_id),
-      ),
-    [exams, form.exam_id],
+  return (
+    <select
+      value={value ?? ""}
+      onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
+      disabled={disabled}
+      className="h-9 w-full rounded-lg border border-border bg-background px-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:opacity-60"
+    >
+      {allowEmpty && <option value="">Not assigned</option>}
+      {teachers.map((t) => (
+        <option key={t.id} value={t.id}>
+          {t.name}
+          {t.code ? ` (${t.code})` : ""}
+        </option>
+      ))}
+    </select>
   );
+}
 
-  const examClassIds = useMemo(
-    () => getExamClassIds(selectedExam),
-    [selectedExam],
-  );
+/** Assign the teacher of every subject of one exam in one go. */
+function ExamGridModal({
+  exam,
+  teachers,
+  onClose,
+  onSaved,
+}: {
+  exam: ExamItem;
+  teachers: Teacher[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [rows, setRows] = useState<GridRow[]>([]);
+  const [choice, setChoice] = useState<Map<number, number | null>>(new Map());
+  const [deadline, setDeadline] = useState("");
+  const [applyDeadline, setApplyDeadline] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
-  const examClassIdsKey = examClassIds.join(",");
-
-  /**
-   * Fetch subjects only from classes selected
-   * while creating this exam.
-   */
   useEffect(() => {
-    const loadExamSubjects = async () => {
-      if (!form.exam_id || examClassIds.length === 0) {
-        setExamSubjects([]);
-        return;
-      }
-
+    let alive = true;
+    (async () => {
       try {
-        setIsLoadingSubjects(true);
-
-        const results = await Promise.all(
-          examClassIds.map((classId) =>
-            api.get("/subjects/get-subjects", {
-              params: {
-                status: "all",
-                page: 1,
-                limit: 20,
-                class_id: classId,
-              },
-            }),
-          ),
-        );
-
-        const list = results.flatMap((result) =>
-          toSubjectList(result.data?.data),
-        );
-
-        setExamSubjects(
-          Array.from(
-            new Map(
-              list.map((subject) => [
-                subject.id,
-                subject,
-              ]),
-            ).values(),
-          ),
-        );
-      } catch (requestError) {
-        console.error(
-          "Unable to load subjects for the selected exam:",
-          requestError,
-        );
-
-        setExamSubjects([]);
+        const result = await api.get(`/exam-assign/exam/${exam.id}/grid`);
+        if (!alive) return;
+        const list: GridRow[] = result.data?.data?.subjects ?? [];
+        setRows(list);
+        setChoice(new Map(list.map((r) => [r.subject_id, r.teacher_id])));
+        const existing = list.find((r) => r.assign_till)?.assign_till;
+        setDeadline(existing ? toLocalInput(existing) : suggestDeadline(exam));
+        setApplyDeadline(!list.some((r) => r.assignment_id));
+      } catch {
+        // API client shows the reason.
       } finally {
-        setIsLoadingSubjects(false);
+        if (alive) setLoading(false);
       }
+    })();
+    return () => {
+      alive = false;
     };
+  }, [exam]);
 
-    void loadExamSubjects();
-  }, [form.exam_id, examClassIdsKey]);
+  const sections = useMemo(() => {
+    const map = new Map<number, { name: string; stream: string | null; rows: GridRow[] }>();
+    for (const r of rows) {
+      const entry = map.get(r.section_id) ?? { name: r.section_name, stream: r.section_stream, rows: [] };
+      entry.rows.push(r);
+      map.set(r.section_id, entry);
+    }
+    return [...map.values()];
+  }, [rows]);
 
-  const title =
-    mode === "create"
-      ? "Assign Exam"
-      : isView
-        ? "Exam Assignment Details"
-        : "Edit Exam Assignment";
+  const changed = rows.filter((r) => (choice.get(r.subject_id) ?? null) !== (r.teacher_id ?? null));
+  const unassigned = rows.filter((r) => !choice.get(r.subject_id)).length;
+  const suggestable = rows.filter((r) => !choice.get(r.subject_id) && r.timetable_teacher_id).length;
+
+  const setTeacher = (subjectId: number, teacherId: number | null) =>
+    setChoice((prev) => new Map(prev).set(subjectId, teacherId));
+
+  const fillFromTimetable = () =>
+    setChoice((prev) => {
+      const next = new Map(prev);
+      for (const r of rows) if (!next.get(r.subject_id) && r.timetable_teacher_id) next.set(r.subject_id, r.timetable_teacher_id);
+      return next;
+    });
+
+  const save = async () => {
+    // With "apply deadline" every subject that has a teacher is sent so the deadline reaches all of them.
+    const toSend = applyDeadline ? rows.filter((r) => choice.get(r.subject_id) || r.assignment_id) : changed;
+    if (toSend.length === 0) {
+      onClose();
+      return;
+    }
+    setSaving(true);
+    try {
+      await api.post("/exam-assign/exam-grid", {
+        exam_id: exam.id,
+        // Sent as typed (local time): the column has no time zone, like the existing deadlines.
+        ...(applyDeadline ? { assign_till: deadline || null } : {}),
+        items: toSend.map((r) => ({ subject_id: r.subject_id, teacher_id: choice.get(r.subject_id) ?? null })),
+      });
+      await onSaved();
+    } catch {
+      // API client shows the reason; keep the modal open.
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
-    <div
-      className="fixed inset-0 z-50 grid place-items-center bg-slate-950/45 p-4 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-    >
-      <div className="w-full max-w-2xl overflow-hidden rounded-xl border border-border bg-card shadow-2xl">
-        <div className="flex items-center justify-between border-b border-border px-5 py-4">
-          <div>
-            <h2 className="text-lg font-bold text-card-foreground">
-              {title}
-            </h2>
-
-            <p className="mt-0.5 text-sm text-muted-foreground">
-              {isView
-                ? "Review the assignment details."
-                : "Fields marked with * are required."}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close modal"
-            className="grid size-9 place-items-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
-          >
-            <X className="size-5" />
-          </button>
+    <Modal isOpen onClose={saving ? () => {} : onClose} title={`${exam.name} · ${exam.class_name ?? ""}`} size="xl">
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+          <LoaderCircle className="h-4 w-4 animate-spin" /> Loading subjects...
         </div>
-
-        {isView && assignment ? (
-          <div className="space-y-5 p-5">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Info
-                label="Teacher"
-                value={assignment.teacher_name || "—"}
+      ) : rows.length === 0 ? (
+        <EmptyState text="This class has no subjects this session. Add them on the Subjects page." />
+      ) : (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-end gap-3 rounded-xl bg-muted/40 p-3">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-muted-foreground">Marks entry deadline</span>
+              <input
+                type="datetime-local"
+                value={deadline}
+                onChange={(e) => setDeadline(e.target.value)}
+                className="h-9 rounded-lg border border-border bg-background px-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
               />
-              <Info
-                label="Employee code"
-                value={assignment.employee_code || "—"}
-              />
-              <Info label="Exam" value={assignment.exam_name || "—"} />
-              <Info label="Subject" value={assignment.subject_name || "—"} />
-              <Info
-                label="Assign till"
-                value={formatDateTime(assignment.assign_till)}
-              />
+            </label>
+            <label className="flex items-center gap-2 pb-2 text-sm text-foreground">
+              <input type="checkbox" checked={applyDeadline} onChange={(e) => setApplyDeadline(e.target.checked)} />
+              Apply to all subjects
+            </label>
+            <div className="ml-auto flex items-center gap-3 pb-1 text-xs text-muted-foreground">
+              <span>
+                Exam: {formatDate(exam.start_date)} – {formatDate(exam.end_date)}
+              </span>
+              {suggestable > 0 && (
+                <button
+                  type="button"
+                  onClick={fillFromTimetable}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#eef0fd] px-2 py-1 font-medium text-[#1a1d70] hover:bg-[#e0e3fb]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" /> Fill {suggestable} from timetable
+                </button>
+              )}
             </div>
           </div>
-        ) : (
-          <form onSubmit={onSubmit} className="p-5">
-            {error && (
-              <div
-                role="alert"
-                className="mb-4 rounded-lg border border-destructive/20 bg-destructive/10 px-3 py-2.5 text-sm text-destructive"
-              >
-                {error}
-              </div>
-            )}
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Teacher" required>
-                <select
-                  value={form.teacher_id}
-                  onChange={(event) =>
-                    onChange("teacher_id", event.target.value)
-                  }
-                  className={inputClass}
-                  disabled={isSaving || isLoadingOptions}
-                  required
-                >
-                  <option value="">
-                    {isLoadingOptions
-                      ? "Loading teachers..."
-                      : "Select teacher"}
-                  </option>
-
-                  {teachers.map((teacher) => (
-                    <option key={teacher.id} value={teacher.id}>
-                      {teacher.first_name} {teacher.last_name || ""}
-                      {teacher.employee_code
-                        ? ` (${teacher.employee_code})`
-                        : ""}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label="Exam" required>
-                <select
-                  value={form.exam_id}
-                  onChange={(event) => {
-                    onChange(
-                      "exam_id",
-                      event.target.value,
+          <div className="max-h-[55vh] space-y-4 overflow-y-auto pr-1">
+            {sections.map((sec) => (
+              <div key={sec.name} className="overflow-hidden rounded-xl border border-border">
+                <div className="bg-muted/50 px-4 py-2 text-sm font-semibold text-foreground">
+                  Section {sectionText(sec.name, sec.stream)}
+                </div>
+                <ul className="divide-y divide-border">
+                  {sec.rows.map((r) => {
+                    const selected = choice.get(r.subject_id) ?? null;
+                    const locked = r.marks_count > 0;
+                    const isChanged = selected !== (r.teacher_id ?? null);
+                    return (
+                      <li key={r.subject_id} className={`grid grid-cols-1 items-center gap-2 px-4 py-2 sm:grid-cols-[1fr_16rem] ${isChanged ? "bg-amber-50/40" : ""}`}>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-foreground">
+                            {r.subject_name}
+                            {isChanged && <span className="ml-2 text-[11px] font-semibold text-amber-700">changed</span>}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {r.timetable_teacher_name ? `Teaches it: ${r.timetable_teacher_name}` : "Not in the timetable"}
+                            {locked && (
+                              <span className="ml-2 inline-flex items-center gap-1 text-slate-600">
+                                <Lock className="h-3 w-3" /> {r.marks_count} marks entered
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                        <TeacherSelect
+                          value={selected}
+                          teachers={teachers}
+                          onChange={(id) => setTeacher(r.subject_id, id)}
+                          allowEmpty={!locked}
+                        />
+                      </li>
                     );
-                    onChange("subject_id", "");
-                  }}
-                  className={inputClass}
-                  disabled={isSaving || isLoadingOptions}
-                  required
-                >
-                  <option value="">
-                    {isLoadingOptions ? "Loading exams..." : "Select exam"}
-                  </option>
+                  })}
+                </ul>
+              </div>
+            ))}
+          </div>
 
-                  {exams.map((exam) => (
-                    <option key={exam.id} value={exam.id}>
-                      {exam.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label="Subject" required>
-                <select
-                  value={form.subject_id}
-                  onChange={(event) =>
-                    onChange("subject_id", event.target.value)
-                  }
-                  className={inputClass}
-                  disabled={
-                    isSaving ||
-                    isLoadingOptions ||
-                    !form.exam_id ||
-                    isLoadingSubjects
-                  }
-                  required
-                >
-                  <option value="">
-                    {!form.exam_id
-                      ? "Select exam first"
-                      : isLoadingSubjects
-                        ? "Loading subjects..."
-                        : examClassIds.length === 0
-                          ? "No class assigned to this exam"
-                          : examSubjects.length === 0
-                            ? "No subjects found for this exam class"
-                            : "Select subject"}
-                  </option>
-
-                  {examSubjects.map((subject) => (
-                    <option key={subject.id} value={subject.id}>
-                      {subject.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label="Assign till">
-                <input
-                  type="datetime-local"
-                  value={form.assign_till}
-                  onChange={(event) =>
-                    onChange("assign_till", event.target.value)
-                  }
-                  className={inputClass}
-                  disabled={isSaving}
-                />
-              </Field>
-            </div>
-
-            <div className="mt-6 flex justify-end gap-3 border-t border-border pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+            <p className="text-sm text-muted-foreground">
+              {unassigned ? (
+                <span className="inline-flex items-center gap-1 text-amber-700">
+                  <AlertTriangle className="h-4 w-4" /> {plural(unassigned, "subject")} without a teacher
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-emerald-700">
+                  <CheckCircle2 className="h-4 w-4" /> Every subject has a teacher
+                </span>
+              )}
+              {changed.length > 0 && ` · ${plural(changed.length, "change")}`}
+            </p>
+            <div className="flex gap-3">
               <button
                 type="button"
                 onClick={onClose}
-                disabled={isSaving}
-                className="h-10 rounded-lg border border-border px-4 text-sm font-semibold text-foreground transition hover:bg-muted disabled:opacity-60"
+                disabled={saving}
+                className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
               >
                 Cancel
               </button>
-
               <button
-                type="submit"
-                disabled={isSaving || isLoadingOptions}
-                className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-70"
+                type="button"
+                onClick={save}
+                disabled={saving || (changed.length === 0 && !applyDeadline)}
+                className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
               >
-                {isSaving && <LoaderCircle className="size-4 animate-spin" />}
-
-                {mode === "create" ? "Assign Exam" : "Save Changes"}
+                {saving && <LoaderCircle className="h-4 w-4 animate-spin" />}
+                Save
               </button>
             </div>
-          </form>
-        )}
-
-        {isView && (
-          <div className="flex justify-end border-t border-border px-5 py-4">
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:opacity-90"
-            >
-              <CalendarClock className="size-4" />
-              Close
-            </button>
           </div>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+    </Modal>
   );
 }
 
-function Field({
-  label,
-  required = false,
-  children,
+function EditAssignmentModal({
+  item,
+  teachers,
+  onClose,
+  onSaved,
 }: {
-  label: string;
-  required?: boolean;
-  children: ReactNode;
+  item: Assignment;
+  teachers: Teacher[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
 }) {
+  const [teacherId, setTeacherId] = useState<number | null>(item.teacher_id);
+  const [deadline, setDeadline] = useState(toLocalInput(item.assign_till));
+  const [saving, setSaving] = useState(false);
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!teacherId) return;
+    setSaving(true);
+    try {
+      await api.patch(`/exam-assign/${item.id}`, {
+        teacher_id: teacherId,
+        assign_till: deadline || null, // local time, as typed
+      });
+      await onSaved();
+    } catch {
+      // API client shows the reason.
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <label className="block space-y-1.5">
-      <span className="text-sm font-semibold text-foreground">
-        {label}
-        {required && <span className="ml-0.5 text-destructive">*</span>}
-      </span>
-
-      {children}
-    </label>
-  );
-}
-
-function Info({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        {label}
-      </p>
-
-      <p className="mt-1 text-sm font-medium text-foreground">{value}</p>
-    </div>
+    <Modal isOpen onClose={saving ? () => {} : onClose} title="Change teacher or deadline">
+      <form onSubmit={save} className="space-y-4">
+        <div className="rounded-lg bg-muted/40 p-3 text-sm">
+          <p className="font-medium text-foreground">
+            {item.subject_name} · {item.class_name} {sectionText(item.section_name, item.section_stream)}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {item.exam_name} · {plural(item.marks_count, "mark")} entered
+          </p>
+        </div>
+        <label className="block">
+          <span className="mb-1.5 block text-sm font-medium text-foreground">Teacher</span>
+          <TeacherSelect value={teacherId} teachers={teachers} onChange={setTeacherId} allowEmpty={false} />
+          {item.marks_count > 0 && (
+            <span className="mt-1 block text-xs text-muted-foreground">Marks already entered stay as they are; the new teacher can edit them.</span>
+          )}
+        </label>
+        <label className="block">
+          <span className="mb-1.5 block text-sm font-medium text-foreground">Marks entry deadline</span>
+          <input
+            type="datetime-local"
+            value={deadline}
+            onChange={(e) => setDeadline(e.target.value)}
+            className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+          />
+          <span className="mt-1 block text-xs text-muted-foreground">Leave empty for no deadline. Set a later date to reopen marks entry.</span>
+        </label>
+        <div className="flex justify-end gap-3 border-t border-border pt-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving || !teacherId}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+          >
+            {saving && <LoaderCircle className="h-4 w-4 animate-spin" />}
+            Save Changes
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }

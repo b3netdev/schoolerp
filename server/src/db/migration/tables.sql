@@ -287,7 +287,8 @@ CREATE TABLE subjects (
     id SERIAL PRIMARY KEY,
 
     class_section_id INT NOT NULL,
-    display_order INT UNIQUE,
+    -- Position inside its class & section (1, 2, 3...); unique per class & section, see index below.
+    display_order INT,
     subject_type_id INTEGER REFERENCES subject_type(id),
 
     name VARCHAR(100) NOT NULL,
@@ -307,6 +308,11 @@ CREATE TABLE subjects (
 -- Index for faster filtering/joining by class_section_id
 CREATE INDEX idx_subjects_class_section_id
 ON subjects(class_section_id);
+
+-- Display order is unique per class & section, ignoring subjects in the trash.
+CREATE UNIQUE INDEX uq_subjects_class_section_display_order
+ON subjects(class_section_id, display_order)
+WHERE deleted_at IS NULL;
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -784,6 +790,15 @@ CREATE TABLE public.marks_entry (
     ON UPDATE CASCADE
     ON DELETE RESTRICT
 );
+
+-- One mark per student per exam and subject (marks in the trash don't count).
+CREATE UNIQUE INDEX uq_marks_entry_student_exam_subject
+ON public.marks_entry (student_id, exam_id, subject_id)
+WHERE deleted_at IS NULL;
+
+-- The marks sheet loads by assignment.
+CREATE INDEX idx_marks_entry_exam_assign
+ON public.marks_entry (exam_assign_id);
 
 
 

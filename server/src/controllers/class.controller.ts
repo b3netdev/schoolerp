@@ -154,7 +154,63 @@ const normalizeSectionUpdate = (value: unknown): SectionUpdatePayload => {
   return payload;
 };
 
+/** Known database errors as clear 4xx messages; anything else is re-thrown. */
+const friendlyDbError = (error: unknown): AppError | null => {
+  const code = (error as { code?: string })?.code;
+  const constraint = String((error as { constraint?: string })?.constraint ?? "");
+  if (code === "23505") {
+    return new AppError(
+      constraint.includes("display_order")
+        ? "Another class already uses this display order. Pick a different number or leave it empty."
+        : "A record with these details already exists.",
+      409,
+    );
+  }
+  if (code === "23503" || code === "23001") {
+    return new AppError(
+      "This class still has sections, students, exams, grades or timetable entries linked to it in some session, so it cannot be deleted permanently.",
+      409,
+    );
+  }
+  return null;
+};
+
+const withFriendlyErrors = async <T>(work: () => Promise<T>): Promise<T> => {
+  try {
+    return await work();
+  } catch (error) {
+    throw friendlyDbError(error) ?? error;
+  }
+};
+
 export class ClassController {
+  /** Classes with sections, class teachers and counts for the current session. */
+  static overview = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
+    const status = String(req.query.status ?? "all");
+
+    if (!["all", "active", "inactive", "trash"].includes(status)) {
+      return next(new AppError("Invalid class status filter.", 400));
+    }
+
+    const classes = await ClassModel.findOverview(status, getAcademicYearId(req));
+    res.status(200).json({ success: true, data: classes });
+  });
+
+  /** Body: { ids: number[] } in the new order. */
+  static reorder = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number) : [];
+
+    if (ids.length === 0 || ids.some((id: number) => !Number.isInteger(id) || id <= 0)) {
+      return next(new AppError("Send the class IDs in their new order.", 400));
+    }
+    if (new Set(ids).size !== ids.length) {
+      return next(new AppError("Each class can appear only once.", 400));
+    }
+
+    await ClassModel.reorder(ids);
+    res.status(200).json({ success: true, message: "Class order saved." });
+  });
+
   static getAll = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
     const status = String(req.query.status ?? "all");
 
@@ -187,23 +243,30 @@ export class ClassController {
     const status = String(req.body.status ?? "active").trim();
 
     if (!className) return next(new AppError("Class name is required.", 400));
+    if (className.length > 50) return next(new AppError("Class name must be 50 characters or fewer.", 400));
     if (status !== "active" && status !== "inactive") {
       return next(new AppError("Invalid class status.", 400));
+    }
+    if (await ClassModel.nameExists(className)) {
+      return next(new AppError(`A class named "${className}" already exists.`, 409));
     }
 
     const sections = normalizeSections(req.body.sections);
     const payload: ClassPayload = {
       class_name: className,
       status: status as ClassPayload["status"],
-      description: req.body.description === undefined ? null : String(req.body.description).trim(),
-      display_order: getDisplayOrder(req.body.display_order),
+      description: req.body.description === undefined ? null : String(req.body.description).trim() || null,
+      // New classes go to the end of the list unless an order is given.
+      display_order: getDisplayOrder(req.body.display_order) ?? (await ClassModel.nextDisplayOrder()),
     };
 
     if (sections !== undefined) payload.sections = sections;
 
-    const classData = await ClassModel.create(
-      payload,
-      sections?.length ? getAcademicYearId(req) : undefined,
+    const classData = await withFriendlyErrors(() =>
+      ClassModel.create(
+        payload,
+        sections?.length ? getAcademicYearId(req) : undefined,
+      ),
     );
 
     res.status(201).json({
@@ -220,6 +283,10 @@ export class ClassController {
     if (req.body.class_name !== undefined) {
       const className = String(req.body.class_name).trim();
       if (!className) return next(new AppError("Class name cannot be empty.", 400));
+      if (className.length > 50) return next(new AppError("Class name must be 50 characters or fewer.", 400));
+      if (await ClassModel.nameExists(className, id)) {
+        return next(new AppError(`A class named "${className}" already exists.`, 409));
+      }
       payload.class_name = className;
     }
 
@@ -260,10 +327,12 @@ export class ClassController {
       return next(new AppError("At least one field is required to update a class.", 400));
     }
 
-    const classData = await ClassModel.update(
-      id,
-      payload,
-      sections !== undefined ? getAcademicYearId(req) : undefined,
+    const classData = await withFriendlyErrors(() =>
+      ClassModel.update(
+        id,
+        payload,
+        sections !== undefined ? getAcademicYearId(req) : undefined,
+      ),
     );
 
     if (!classData) return next(new AppError("Class not found.", 404));
@@ -276,7 +345,18 @@ export class ClassController {
   });
 
   static delete = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
-    const classData = await ClassModel.delete(getClassId(req.params.id));
+    const id = getClassId(req.params.id);
+    const usage = await ClassModel.usage(id, getAcademicYearId(req));
+    if (usage.students > 0) {
+      return next(
+        new AppError(
+          `This class has ${usage.students} student${usage.students === 1 ? "" : "s"} in the current session. Move them to another class before deleting it.`,
+          409,
+        ),
+      );
+    }
+
+    const classData = await ClassModel.delete(id);
     if (!classData) return next(new AppError("Class not found or already deleted.", 404));
 
     res.status(200).json({
@@ -298,8 +378,8 @@ export class ClassController {
   });
 
   static hardDelete = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
-    const deleted = await ClassModel.hardDelete(getClassId(req.params.id));
-    if (!deleted) return next(new AppError("Class not found.", 404));
+    const deleted = await withFriendlyErrors(() => ClassModel.hardDelete(getClassId(req.params.id)));
+    if (!deleted) return next(new AppError("Class not found in trash. Move it to the trash first.", 404));
 
     res.status(200).json({
       success: true,
@@ -313,11 +393,26 @@ export class ClassController {
     res: Response,
     next: NextFunction,
   ) => {
-    const removed = await ClassModel.removeSection(
-      getClassId(req.params.classId),
-      getClassId(req.params.sectionId),
-      getAcademicYearId(req),
-    );
+    const classId = getClassId(req.params.classId);
+    const sectionId = getClassId(req.params.sectionId);
+    const academicYearId = getAcademicYearId(req);
+
+    // Removing a section that is in use would leave its students and subjects without a class.
+    const usage = await ClassModel.usage(classId, academicYearId, sectionId);
+    if (usage.students > 0 || usage.subjects > 0) {
+      const parts = [
+        usage.students ? `${usage.students} student${usage.students === 1 ? "" : "s"}` : "",
+        usage.subjects ? `${usage.subjects} subject${usage.subjects === 1 ? "" : "s"}` : "",
+      ].filter(Boolean);
+      return next(
+        new AppError(
+          `This section has ${parts.join(" and ")} in the current session. Move or remove them before removing the section.`,
+          409,
+        ),
+      );
+    }
+
+    const removed = await ClassModel.removeSection(classId, sectionId, academicYearId);
 
     if (!removed) {
       return next(

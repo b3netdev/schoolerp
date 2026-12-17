@@ -1,1485 +1,335 @@
-import { useEffect, useId, useState } from "react";
-import type { FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  BookOpen,
+  Check,
   Eye,
-  Loader2,
-  Plus,
+  GraduationCap,
+  Layers,
+  LoaderCircle,
+  Lock,
   Pencil,
+  Plus,
+  RotateCcw,
   Search,
   Trash2,
+  UserRound,
+  Users,
   X,
 } from "lucide-react";
-
-import { DataTable, Column } from "@/components/tables/DataTable";
+import { toast } from "sonner";
+import api from "@/lib/api";
+import { Modal } from "@/components/common/Modal";
 import { ConfirmModal } from "@/components/common/ConfirmModal";
 import { Breadcrumb } from "@/components/common/Breadcrumb";
-import { Pagination } from "@/components/common/Pagination";
 import { PageHeader } from "@/components/common/PageHeader";
 import { StatusTabs, StatusTabOption } from "@/components/common/StatusTabs";
 import { ListingSkeleton } from "@/components/tables/ListingSkeleton";
-import api from "@/lib/api";
-
 import useClass from "@/hooks/useClass";
 import { useAppSelector } from "../../redux/hooks";
 
-type ClassItem = {
-  id?: number;
-  class_name: string;
-  status: string;
-  description: string;
-  display_order?: number | null;
-  sections?: Array<{
-    id: number;
-    name: string;
-    display_order?: number | null;
-    description?: string | null;
-  }>;
-};
+/* ------------------------------------------------------------------ */
+/* Types                                                               */
+/* ------------------------------------------------------------------ */
 
-type SectionDraft = {
-  key: string;
-  id?: number;
+type ClassSection = {
+  relation_id: number;
+  id: number;
   name: string;
-  display_order: string;
-  description: string;
+  stream: string | null;
+  teacher_id: number | null;
+  teacher_name: string | null;
+  student_count: number;
+  subject_count: number;
 };
 
-type CreateClassPayload = {
+type ClassItem = {
+  id: number;
   class_name: string;
-  status: string;
-  description: string;
+  status: "active" | "inactive";
+  description: string | null;
   display_order: number | null;
-  sections: Array<{
-    id?: number;
-    name?: string;
-    display_order?: number | null;
-    description?: string | null;
-  }>;
+  sections: ClassSection[];
 };
 
-const createSectionDraft = (): SectionDraft => ({
-  key: crypto.randomUUID(),
-  name: "",
-  display_order: "",
-  description: "",
-});
+type MasterSection = { id: number; name: string; stream_id: number | null; status?: string };
 
-type ClassFormModalProps = {
-  isOpen: boolean;
-  isSubmitting: boolean;
-  mode: "create" | "edit";
-  initialValues?: ClassItem | null;
-  onRemoveExistingSection?: (
-    classId: number,
-    sectionId: number,
-  ) => Promise<void>;
-  onUpdateExistingSection?: (
-    classId: number,
-    sectionId: number,
-    data: {
-      name: string;
-      description: string | null;
-      display_order: number | null;
-    },
-  ) => Promise<void>;
-  onClose: () => void;
-  onSubmit: (payload: CreateClassPayload) => Promise<void>;
-};
+type StatusFilter = "all" | "active" | "inactive" | "trash";
 
-const ClassFormModal = ({
-  isOpen,
-  isSubmitting,
-  mode,
-  initialValues,
-  onRemoveExistingSection,
-  onUpdateExistingSection,
-  onClose,
-  onSubmit,
-}: ClassFormModalProps) => {
-  const classNameId = useId();
-  const classOrderId = useId();
-  const classDescriptionId = useId();
-  const [className, setClassName] = useState("");
-  const [status, setStatus] = useState("active");
-  const [displayOrder, setDisplayOrder] = useState("");
-  const [description, setDescription] = useState("");
-  const [sections, setSections] = useState<SectionDraft[]>([]);
-  const [error, setError] = useState("");
-  const [editingSectionKey, setEditingSectionKey] = useState<string | null>(null);
-  const [savingSectionKey, setSavingSectionKey] = useState<string | null>(null);
+const studentsIn = (item: ClassItem) => item.sections.reduce((sum, s) => sum + (s.student_count ?? 0), 0);
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const sectionInUse = (s: ClassSection) => s.student_count > 0 || s.subject_count > 0;
 
-  useEffect(() => {
-    if (!isOpen) return;
-
-    setClassName(initialValues?.class_name ?? "");
-    setStatus(initialValues?.status ?? "active");
-    setDisplayOrder(
-      initialValues?.display_order === null ||
-        initialValues?.display_order === undefined
-        ? ""
-        : String(initialValues.display_order),
-    );
-    setDescription(initialValues?.description ?? "");
-    setSections(
-      (initialValues?.sections ?? []).map((section) => ({
-        key: crypto.randomUUID(),
-        id: section.id,
-        name: section.name,
-        display_order:
-          section.display_order === null ||
-            section.display_order === undefined
-            ? ""
-            : String(section.display_order),
-        description: section.description ?? "",
-      })),
-    );
-    setError("");
-    setEditingSectionKey(null);
-    setSavingSectionKey(null);
-  }, [isOpen, initialValues]);
-
-  if (!isOpen) return null;
-
-  const updateSection = (
-    key: string,
-    field: keyof Omit<SectionDraft, "key">,
-    value: string,
-  ) => {
-    setSections((currentSections) =>
-      currentSections.map((section) =>
-        section.key === key
-          ? { ...section, [field]: value }
-          : section,
-      ),
-    );
-  };
-
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setError("");
-
-    if (!className.trim()) {
-      setError("Class name is required.");
-      return;
-    }
-
-    const hasEmptyNewSectionName = sections.some(
-      (section) => section.id === undefined && !section.name.trim(),
-    );
-
-    if (hasEmptyNewSectionName) {
-      setError("Enter a name for every section, or remove the empty row.");
-      return;
-    }
-
-    try {
-      await onSubmit({
-        class_name: className.trim(),
-        status,
-        description: description.trim(),
-        display_order: displayOrder.trim()
-          ? Number(displayOrder)
-          : null,
-        sections: sections.map((section) => {
-          if (section.id !== undefined) {
-            return {
-              id: section.id,
-              name: section.name.trim(),
-              display_order: section.display_order.trim()
-                ? Number(section.display_order)
-                : null,
-              description: section.description.trim() || null,
-            };
-          }
-
-          return {
-            name: section.name.trim(),
-            display_order: section.display_order.trim()
-              ? Number(section.display_order)
-              : null,
-            description: section.description.trim() || null,
-          };
-        }),
-      });
-    } catch (submitError) {
-      setError(
-        submitError instanceof Error
-          ? submitError.message
-          : `Unable to ${mode === "create" ? "create" : "update"} the class. Please try again.`,
-      );
-    }
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="class-form-title"
-    >
-      <form
-        onSubmit={handleSubmit}
-        className="flex max-h-[calc(100vh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
-      >
-        <div className="flex items-start justify-between border-b border-border px-6 py-5">
-          <div>
-            <p className="text-sm font-semibold text-primary">Academic setup</p>
-            <h2 id="class-form-title" className="mt-1 text-xl font-bold text-card-foreground">
-              {mode === "create" ? "Add New Class" : "Edit Class"}
-            </h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {mode === "create"
-                ? "Add sections now, or create the class first and add them later."
-                : "Update class details and add further sections when needed."}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isSubmitting}
-            aria-label="Close class form modal"
-            className="grid size-9 place-items-center rounded-lg text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:cursor-not-allowed"
-          >
-            <X className="size-5" />
-          </button>
-        </div>
-
-        <div className="overflow-y-auto px-6 py-6">
-          {error && (
-            <div role="alert" className="mb-5 rounded-lg border border-destructive/25 bg-destructive/10 px-3 py-2.5 text-sm font-medium text-destructive">
-              {error}
-            </div>
-          )}
-
-          <div className="grid gap-5 sm:grid-cols-2">
-            <div className="space-y-2">
-              <label htmlFor={classNameId} className="text-sm font-semibold text-card-foreground">
-                Class Name <span className="text-destructive">*</span>
-              </label>
-              <input
-                id={classNameId}
-                value={className}
-                onChange={(event) => setClassName(event.target.value)}
-                placeholder="Example: Class One"
-                disabled={isSubmitting}
-                className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-card-foreground">
-                Status
-              </label>
-              <select
-                value={status}
-                onChange={(event) => setStatus(event.target.value)}
-                disabled={isSubmitting}
-                className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition focus:border-primary focus:ring-4 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <option value="active">Active</option>
-                <option value="inactive">Inactive</option>
-              </select>
-            </div>
-
-            <div className="space-y-2">
-              <label htmlFor={classOrderId} className="text-sm font-semibold text-card-foreground">
-                Display Order
-              </label>
-              <input
-                id={classOrderId}
-                type="number"
-                min="0"
-                value={displayOrder}
-                onChange={(event) => setDisplayOrder(event.target.value)}
-                placeholder="Optional"
-                disabled={isSubmitting}
-                className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label htmlFor={classDescriptionId} className="text-sm font-semibold text-card-foreground">
-                Description
-              </label>
-              <input
-                id={classDescriptionId}
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder="Optional class description"
-                disabled={isSubmitting}
-                className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
-              />
-            </div>
-          </div>
-
-          <div className="mt-8 rounded-xl border border-border bg-muted/35">
-            <div className="flex flex-col gap-3 border-b border-border px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h3 className="font-semibold text-card-foreground">Sections</h3>
-                <p className="mt-0.5 text-sm text-muted-foreground">
-                  Optional. Add A, B, C, or any section required for this class.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setSections((currentSections) => [...currentSections, createSectionDraft()])}
-                disabled={isSubmitting}
-                className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-primary/25 bg-primary/10 px-3 text-sm font-semibold text-primary transition hover:bg-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <Plus className="size-4" />
-                Add Section
-              </button>
-            </div>
-
-            {sections.length === 0 ? (
-              <div className="px-4 py-7 text-center">
-                <p className="text-sm font-medium text-card-foreground">No sections added yet</p>
-                <p className="mt-1 text-sm text-muted-foreground">Use Add Section to include one or more sections.</p>
-              </div>
-            ) : (
-              <div className="space-y-3 p-4">
-                {sections.map((section, index) => {
-                  const isExistingSection = section.id !== undefined;
-                  const isEditingExistingSection = editingSectionKey === section.key;
-                  const isDisabled = isSubmitting || savingSectionKey === section.key || (isExistingSection && !isEditingExistingSection);
-
-                  return (
-                  <div key={section.key} className="rounded-lg border border-border bg-card p-4">
-                    <div className="mb-3 flex items-center justify-between">
-                      <p className="text-sm font-semibold text-card-foreground">Section {index + 1}</p>
-                      {section.id === undefined ? (
-                        <button
-                          type="button"
-                          onClick={() => setSections((currentSections) => currentSections.filter((item) => item.key !== section.key))}
-                          disabled={isSubmitting}
-                          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed"
-                        >
-                          <Trash2 className="size-3.5" />
-                          Remove
-                        </button>
-                      ) : (
-                        <div className="flex items-center gap-1">
-                          {isEditingExistingSection ? (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (!initialValues?.id || !section.id || !onUpdateExistingSection) return;
-                                if (!section.name.trim()) {
-                                  setError("Section name is required.");
-                                  return;
-                                }
-                                try {
-                                  setSavingSectionKey(section.key);
-                                  setError("");
-                                  await onUpdateExistingSection(initialValues.id, section.id, {
-                                    name: section.name.trim(),
-                                    description: section.description.trim() || null,
-                                    display_order: section.display_order.trim() ? Number(section.display_order) : null,
-                                  });
-                                  setEditingSectionKey(null);
-                                } catch (updateError) {
-                                  setError(updateError instanceof Error ? updateError.message : "Unable to update the section.");
-                                } finally {
-                                  setSavingSectionKey(null);
-                                }
-                              }}
-                              disabled={isSubmitting || savingSectionKey === section.key}
-                              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-primary transition hover:bg-primary/10 disabled:cursor-not-allowed"
-                            >
-                              Save section
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setEditingSectionKey(section.key)}
-                              disabled={isSubmitting}
-                              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-primary transition hover:bg-primary/10 disabled:cursor-not-allowed"
-                            >
-                              <Pencil className="size-3.5" />
-                              Edit
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (!initialValues?.id || !section.id || !onRemoveExistingSection) return;
-                              try {
-                                setSavingSectionKey(section.key);
-                                setError("");
-                                await onRemoveExistingSection(initialValues.id, section.id);
-                                setSections((currentSections) => currentSections.filter((item) => item.key !== section.key));
-                                if (editingSectionKey === section.key) setEditingSectionKey(null);
-                              } catch (removeError) {
-                                setError(removeError instanceof Error ? removeError.message : "Unable to remove the section.");
-                              } finally {
-                                setSavingSectionKey(null);
-                              }
-                            }}
-                            disabled={isSubmitting || savingSectionKey === section.key}
-                            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-semibold text-destructive transition hover:bg-destructive/10 disabled:cursor-not-allowed"
-                          >
-                            <Trash2 className="size-3.5" />
-                            Remove
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_130px]">
-                      <input
-                        value={section.name}
-                        onChange={(event) => updateSection(section.key, "name", event.target.value)}
-                        placeholder="Section name, e.g. A"
-                        disabled={isDisabled}
-                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
-                      />
-                      <input
-                        type="number"
-                        min="0"
-                        value={section.display_order}
-                        onChange={(event) => updateSection(section.key, "display_order", event.target.value)}
-                        placeholder="Order"
-                        disabled={isDisabled}
-                        className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
-                      />
-                    </div>
-                    <input
-                      value={section.description}
-                      onChange={(event) => updateSection(section.key, "description", event.target.value)}
-                      placeholder="Optional section description"
-                      disabled={isDisabled}
-                      className="mt-3 h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-4 focus:ring-primary/15 disabled:cursor-not-allowed disabled:opacity-60"
-                    />
-                  </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-col-reverse gap-3 border-t border-border px-6 py-4 sm:flex-row sm:justify-end">
-          <button type="button" onClick={onClose} disabled={isSubmitting} className="h-10 rounded-lg border border-border px-4 text-sm font-semibold text-foreground transition hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60">
-            Cancel
-          </button>
-          <button type="submit" disabled={isSubmitting} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60">
-            <Plus className="size-4" />
-            {isSubmitting
-              ? mode === "create"
-                ? "Adding Class..."
-                : "Saving Changes..."
-              : mode === "create"
-                ? "Add Class"
-                : "Save Changes"}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-};
-
-type ClassDetailsModalProps = {
-  isOpen: boolean;
-  isLoading: boolean;
-  classItem: ClassItem | null;
-  onClose: () => void;
-};
-
-const ClassDetailsModal = ({
-  isOpen,
-  isLoading,
-  classItem,
-  onClose,
-}: ClassDetailsModalProps) => {
-  if (!isOpen || !classItem) return null;
-
-  const sections = classItem.sections ?? [];
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="class-details-title"
-    >
-      <section className="flex max-h-[calc(100vh-2rem)] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl">
-        <div className="flex items-start justify-between border-b border-border px-6 py-5">
-          <div>
-            <p className="text-sm font-semibold text-primary">Academic setup</p>
-            <h2 id="class-details-title" className="mt-1 text-xl font-bold text-card-foreground">
-              Class Details
-            </h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Review the class and all sections assigned in the current academic session.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close class details modal"
-            className="grid size-9 place-items-center rounded-lg text-muted-foreground transition hover:bg-muted hover:text-foreground"
-          >
-            <X className="size-5" />
-          </button>
-        </div>
-
-        <div className="overflow-y-auto px-6 py-6">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="rounded-xl border border-border bg-muted/35 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Class name</p>
-              <p className="mt-1 font-semibold text-card-foreground">{classItem.class_name}</p>
-            </div>
-            <div className="rounded-xl border border-border bg-muted/35 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Status</p>
-              <span className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${classItem.status === "active" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-slate-500/10 text-slate-700 dark:text-slate-300"}`}>
-                {classItem.status}
-              </span>
-            </div>
-            <div className="rounded-xl border border-border bg-muted/35 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Display order</p>
-              <p className="mt-1 font-semibold text-card-foreground">{classItem.display_order ?? "—"}</p>
-            </div>
-            <div className="rounded-xl border border-border bg-muted/35 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Description</p>
-              <p className="mt-1 break-words text-sm text-card-foreground">{classItem.description || "—"}</p>
-            </div>
-          </div>
-
-          <div className="mt-6 overflow-hidden rounded-xl border border-border">
-            <div className="flex items-center justify-between border-b border-border bg-muted/35 px-4 py-3">
-              <div>
-                <h3 className="font-semibold text-card-foreground">Sections</h3>
-                <p className="mt-0.5 text-sm text-muted-foreground">{sections.length} assigned section{sections.length === 1 ? "" : "s"}</p>
-              </div>
-              {isLoading && <Loader2 className="size-5 animate-spin text-primary" aria-label="Loading sections" />}
-            </div>
-
-            {isLoading ? (
-              <div className="px-4 py-8 text-center text-sm text-muted-foreground">Loading class sections…</div>
-            ) : sections.length === 0 ? (
-              <div className="px-4 py-8 text-center">
-                <p className="text-sm font-medium text-card-foreground">No sections assigned</p>
-                <p className="mt-1 text-sm text-muted-foreground">Sections can be added from the Edit Class modal.</p>
-              </div>
-            ) : (
-              <div className="divide-y divide-border">
-                {sections.map((section, index) => (
-                  <div key={section.id} className="grid gap-1 px-4 py-3 sm:grid-cols-[48px_minmax(0,1fr)_100px] sm:items-center">
-                    <span className="text-sm font-semibold text-muted-foreground">#{index + 1}</span>
-                    <div>
-                      <p className="font-semibold text-card-foreground">{section.name}</p>
-                      {section.description && <p className="mt-0.5 text-sm text-muted-foreground">{section.description}</p>}
-                    </div>
-                    <p className="text-sm text-muted-foreground sm:text-right">Order: {section.display_order ?? "—"}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="flex justify-end border-t border-border px-6 py-4">
-          <button type="button" onClick={onClose} className="h-10 rounded-lg border border-border px-4 text-sm font-semibold text-foreground transition hover:bg-muted">
-            Close
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-};
-
-type AllClassesSectionsModalProps = {
-  isOpen: boolean;
-  isLoading: boolean;
-  classes: ClassItem[];
-  onClose: () => void;
-};
-
-const AllClassesSectionsModal = ({
-  isOpen,
-  isLoading,
-  classes,
-  onClose,
-}: AllClassesSectionsModalProps) => {
-  if (!isOpen) return null;
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="all-classes-sections-title"
-    >
-      <section className="flex max-h-[calc(100vh-2rem)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl">
-        <div className="flex items-start justify-between border-b border-border px-6 py-5">
-          <div>
-            <p className="text-sm font-semibold text-primary">Academic setup</p>
-            <h2 id="all-classes-sections-title" className="mt-1 text-xl font-bold text-card-foreground">All Classes & Sections</h2>
-            <p className="mt-1 text-sm text-muted-foreground">A read-only overview of every active class and its assigned sections.</p>
-          </div>
-          <button type="button" onClick={onClose} aria-label="Close classes and sections modal" className="grid size-9 place-items-center rounded-lg text-muted-foreground transition hover:bg-muted hover:text-foreground">
-            <X className="size-5" />
-          </button>
-        </div>
-
-        <div className="overflow-y-auto px-6 py-6">
-          {isLoading ? (
-            <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-              <Loader2 className="size-6 animate-spin text-primary" />
-              Loading classes and sections…
-            </div>
-          ) : classes.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border px-4 py-10 text-center">
-              <p className="font-semibold text-card-foreground">No classes found</p>
-              <p className="mt-1 text-sm text-muted-foreground">Create a class to view it here.</p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {classes.map((classItem) => {
-                const sections = classItem.sections ?? [];
-
-                return (
-                  <article key={classItem.id} className="overflow-hidden rounded-xl border border-border">
-                    <div className="flex flex-col gap-3 bg-muted/35 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h3 className="font-semibold text-card-foreground">{classItem.class_name}</h3>
-                          <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${classItem.status === "active" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "bg-slate-500/10 text-slate-700 dark:text-slate-300"}`}>
-                            {classItem.status}
-                          </span>
-                        </div>
-                        {classItem.description && <p className="mt-1 text-sm text-muted-foreground">{classItem.description}</p>}
-                      </div>
-                      <p className="text-sm font-medium text-muted-foreground">{sections.length} section{sections.length === 1 ? "" : "s"}</p>
-                    </div>
-
-                    {sections.length === 0 ? (
-                      <p className="px-4 py-4 text-sm text-muted-foreground">No sections assigned.</p>
-                    ) : (
-                      <div className="divide-y divide-border">
-                        {sections.map((section, index) => (
-                          <div key={section.id} className="grid gap-1 px-4 py-3 sm:grid-cols-[52px_minmax(0,1fr)_100px] sm:items-center">
-                            <span className="text-sm font-semibold text-muted-foreground">#{index + 1}</span>
-                            <div>
-                              <p className="font-medium text-card-foreground">{section.name}</p>
-                              {section.description && <p className="mt-0.5 text-sm text-muted-foreground">{section.description}</p>}
-                            </div>
-                            <p className="text-sm text-muted-foreground sm:text-right">Order: {section.display_order ?? "—"}</p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <div className="flex justify-end border-t border-border px-6 py-4">
-          <button type="button" onClick={onClose} className="h-10 rounded-lg border border-border px-4 text-sm font-semibold text-foreground transition hover:bg-muted">Close</button>
-        </div>
-      </section>
-    </div>
-  );
-};
-
-const columns: Column[] = [
-  {
-    key: "class_name",
-    label: "Class Name",
-    type: "avatar-text",
-  },
-  {
-    key: "display_order",
-    label: "Display Order",
-  },
-  {
-    key: "status",
-    label: "Status",
-    type: "status",
-  },
-  {
-    key: "description",
-    label: "Description",
-  },
-];
-
-type StatusFilter =
-  | "all"
-  | "active"
-  | "inactive"
-  | "trash";
-
-const statusTabs: StatusTabOption<StatusFilter>[] = [
-  {
-    value: "all",
-    label: "All",
-  },
-  {
-    value: "active",
-    label: "Active",
-  },
-  {
-    value: "inactive",
-    label: "Inactive",
-  },
-  {
-    value: "trash",
-    label: "Trash",
-  },
-];
+/* ------------------------------------------------------------------ */
+/* Page                                                                */
+/* ------------------------------------------------------------------ */
 
 const Classes = () => {
-  const {
-    getClasses,
-    addclass,
-    updateclass,
-    deleteclass,
-    restoreclass,
-    hardDeleteclass,
-  } = useClass();
+  const { addclass, updateclass, deleteclass, restoreclass, hardDeleteclass, getClasses } = useClass();
+  const location = useLocation();
+  const classSectionPage = location.pathname.replace(/\/classes\/?$/, "/class-section-relation");
 
-  const { classes } = useAppSelector(
-    (state) => state.class,
+  const sessionName = useAppSelector(
+    (state) => (state as { academicYear?: { selectedAcademicYear?: { name?: string } | null } }).academicYear?.selectedAcademicYear?.name,
   );
 
-  const [data, setData] = useState<ClassItem[]>([]);
+  const [classes, setClasses] = useState<ClassItem[]>([]);
+  const [trash, setTrash] = useState<ClassItem[]>([]);
+  const [masterSections, setMasterSections] = useState<MasterSection[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [reordering, setReordering] = useState(false);
 
-  const [editItem, setEditItem] =
-    useState<ClassItem | null>(null);
+  const [formItem, setFormItem] = useState<ClassItem | "new" | null>(null);
+  const [viewItem, setViewItem] = useState<ClassItem | null>(null);
+  const [deleteItem, setDeleteItem] = useState<ClassItem | null>(null);
+  const [restoreItem, setRestoreItem] = useState<ClassItem | null>(null);
+  const [permanentDeleteItem, setPermanentDeleteItem] = useState<ClassItem | null>(null);
 
-  const [viewItem, setViewItem] =
-    useState<ClassItem | null>(null);
-
-  const [isViewing, setIsViewing] =
-    useState(false);
-
-  const [allClassesOpen, setAllClassesOpen] = useState(false);
-  const [allClasses, setAllClasses] = useState<ClassItem[]>([]);
-  const [isLoadingAllClasses, setIsLoadingAllClasses] = useState(false);
-
-  const [deleteItem, setDeleteItem] =
-    useState<ClassItem | null>(null);
-
-  const [restoreItem, setRestoreItem] =
-    useState<ClassItem | null>(null);
-
-  const [
-    permanentDeleteItem,
-    setPermanentDeleteItem,
-  ] = useState<ClassItem | null>(null);
-
-  const [addOpen, setAddOpen] =
-    useState(false);
-
-  const [statusFilter, setStatusFilter] =
-    useState<StatusFilter>("all");
-
-  const [isLoading, setIsLoading] =
-    useState(false);
-
-  const [isCreating, setIsCreating] =
-    useState(false);
-
-  const [isEditing, setIsEditing] =
-    useState(false);
-
-  /**
-   * Load classes
-   */
-  const loadClasses = async (
-    status: StatusFilter,
-  ) => {
+  const load = useCallback(async () => {
+    setIsLoading(true);
     try {
-      setIsLoading(true);
-
-      await getClasses(status);
+      const [live, trashed, sections] = await Promise.all([
+        api.get("/class/overview", { params: { status: "all" } }),
+        api.get("/class/overview", { params: { status: "trash" } }),
+        api.get("/section/get-sections", { params: { status: "active" } }),
+      ]);
+      setClasses(Array.isArray(live.data?.data) ? live.data.data : []);
+      setTrash(Array.isArray(trashed.data?.data) ? trashed.data.data : []);
+      setMasterSections(Array.isArray(sections.data?.data) ? sections.data.data : []);
     } catch (error) {
-      console.error(
-        "Failed to fetch classes:",
-        error,
-      );
+      console.error("Failed to load classes:", error);
     } finally {
       setIsLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  /** Reload this page and the shared class list other pages use. */
+  const reload = async () => {
+    await Promise.all([load(), getClasses("all")]);
   };
 
- 
-  useEffect(() => {
-    void loadClasses(statusFilter);
-  }, [statusFilter]);
+  const activeCount = classes.filter((c) => c.status === "active").length;
+  const statusTabs: StatusTabOption<StatusFilter>[] = [
+    { value: "all", label: "All", count: classes.length },
+    { value: "active", label: "Active", count: activeCount },
+    { value: "inactive", label: "Inactive", count: classes.length - activeCount },
+    { value: "trash", label: "Trash", count: trash.length },
+  ];
 
+  const visible = useMemo(() => {
+    const source =
+      statusFilter === "trash" ? trash : statusFilter === "all" ? classes : classes.filter((c) => c.status === statusFilter);
+    const keyword = search.trim().toLowerCase();
+    if (!keyword) return source;
+    return source.filter(
+      (c) =>
+        c.class_name.toLowerCase().includes(keyword) ||
+        (c.description ?? "").toLowerCase().includes(keyword) ||
+        c.sections.some((s) => s.name.toLowerCase().includes(keyword) || (s.teacher_name ?? "").toLowerCase().includes(keyword)),
+    );
+  }, [classes, trash, statusFilter, search]);
 
-  useEffect(() => {
-    if (!Array.isArray(classes)) {
-      return;
-    }
-
-    const formattedClasses: ClassItem[] =
-      classes.map(
-        (
-          item: Partial<ClassItem>,
-          index: number,
-        ) => {
-          let displayOrder:
-            | number
-            | null = null;
-
-          if (
-            item.display_order !== null &&
-            item.display_order !== undefined &&
-            String(
-              item.display_order,
-            ).trim() !== ""
-          ) {
-            displayOrder = Number(
-              item.display_order,
-            );
-          }
-
-          return {
-            id: Number(
-              item.id ?? index + 1,
-            ),
-
-            class_name: String(
-              item.class_name ?? "",
-            ),
-
-            status: String(
-              item.status ?? "active",
-            ),
-
-            description: String(
-              item.description ?? "",
-            ),
-
-            display_order:
-              displayOrder,
-          };
-        },
-      );
-
-    setData(formattedClasses);
+  const totals = useMemo(() => {
+    const sections = classes.flatMap((c) => c.sections);
+    return {
+      classes: classes.length,
+      sections: sections.length,
+      students: sections.reduce((sum, s) => sum + s.student_count, 0),
+      noTeacher: sections.filter((s) => !s.teacher_id).length,
+    };
   }, [classes]);
 
-  const filtered = data.filter(
-    (classItem) => {
-      const keyword =
-        search.toLowerCase();
+  // Reordering only makes sense on the full, unfiltered list.
+  const canReorder = statusFilter === "all" && !search.trim();
 
-      return (
-        classItem.class_name
-          .toLowerCase()
-          .includes(keyword) ||
-        classItem.status
-          .toLowerCase()
-          .includes(keyword) ||
-        classItem.description
-          .toLowerCase()
-          .includes(keyword)
-      );
-    },
-  );
-
-  const paginatedData = filtered.slice(
-    (page - 1) * 10,
-    page * 10,
-  );
-
-  /**
-   * ADD CLASS
-   */
-  const handleAdd = async (
-    payload: CreateClassPayload,
-  ) => {
+  const move = async (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= classes.length) return;
+    const next = [...classes];
+    [next[index], next[target]] = [next[target], next[index]];
+    setClasses(next); // optimistic
+    setReordering(true);
     try {
-      setIsCreating(true);
-
-      const isAdded = await addclass(payload);
-
-      if (!isAdded) {
-        throw new Error("Unable to create the class. Please try again.");
-      }
-
-      setAddOpen(false);
-      await loadClasses(statusFilter);
+      await api.post("/class/reorder", { ids: next.map((c) => c.id) }, { skipSuccessToast: true });
+      await getClasses("all");
+    } catch {
+      await load(); // put back the real order
     } finally {
-      setIsCreating(false);
-    }
-  };
-  const handleEdit = async (
-    values: CreateClassPayload,
-  ) => {
-    if (!editItem?.id) {
-      return;
-    }
-
-    try {
-      setIsEditing(true);
-
-      const isUpdated = await updateclass({
-        id: editItem.id,
-        ...values,
-      });
-
-      if (!isUpdated) {
-        throw new Error("Unable to update the class. Please try again.");
-      }
-
-      setEditItem(null);
-      await loadClasses(statusFilter);
-    } finally {
-      setIsEditing(false);
+      setReordering(false);
     }
   };
 
-  const handleRemoveExistingSection = async (
-    classId: number,
-    sectionId: number,
-  ) => {
-    const result = await api.delete(
-      `/class/remove-section/${classId}/${sectionId}`,
-    );
-
-    if (!result?.data?.success) {
-      throw new Error(
-        result?.data?.message || "Unable to remove the section.",
-      );
-    }
-
-    setEditItem((currentItem) => {
-      if (!currentItem) return null;
-
-      return {
-        ...currentItem,
-        sections: (currentItem.sections ?? []).filter(
-          (section) => section.id !== sectionId,
-        ),
-      };
-    });
-  };
-
-  const handleUpdateExistingSection = async (
-    classId: number,
-    sectionId: number,
-    sectionData: {
-      name: string;
-      description: string | null;
-      display_order: number | null;
-    },
-  ) => {
-    const result = await api.patch(
-      `/class/update-section/${classId}/${sectionId}`,
-      sectionData,
-    );
-
-    if (!result?.data?.success) {
-      throw new Error(result?.data?.message || "Unable to update the section.");
-    }
-
-    setEditItem((currentItem) => {
-      if (!currentItem) return null;
-
-      return {
-        ...currentItem,
-        sections: (currentItem.sections ?? []).map((section) =>
-          section.id === sectionId ? { ...section, ...result.data.data } : section,
-        ),
-      };
-    });
-  };
-
-  /**
-   * DELETE
-   */
-  const handleDelete = async () => {
-    if (!deleteItem?.id) {
-      return;
-    }
-
-    await deleteclass(
-      deleteItem.id,
-    );
-
-    setDeleteItem(null);
-
-    await loadClasses(statusFilter);
-  };
-
-  /**
-   * RESTORE
-   */
-  const handleRestore = async () => {
-    if (!restoreItem?.id) {
-      return;
-    }
-
-    await restoreclass(
-      restoreItem.id,
-    );
-
-    setRestoreItem(null);
-
-    await loadClasses(statusFilter);
-  };
-
-  /**
-   * PERMANENT DELETE
-   */
-  const handlePermanentDelete =
-    async () => {
-      if (
-        !permanentDeleteItem?.id
-      ) {
-        return;
-      }
-
-      await hardDeleteclass(
-        permanentDeleteItem.id,
-      );
-
-      setPermanentDeleteItem(null);
-
-      await loadClasses(
-        statusFilter,
-      );
-    };
-
-  /**
-   * EDIT CLICK
-   */
-  const handleEditClick = (
-    row: Record<string, unknown>,
-  ) => {
-    const rowId = Number(row.id);
-
-    const selectedClass =
-      data.find(
-        (classItem) =>
-          classItem.id === rowId,
-      );
-
-    if (!selectedClass || statusFilter === "trash") return;
-    setEditItem({
-      ...selectedClass,
-      sections: [],
-    });
-
-    void (async () => {
-      try {
-        const result = await api.get(
-          `/class/get-class/${rowId}`,
-        );
-
-        if (!result?.data?.success) {
-          throw new Error("Unable to load class details.");
-        }
-
-        setEditItem((currentItem) => {
-          if (currentItem?.id !== rowId) {
-            return currentItem;
-          }
-
-          return {
-            ...currentItem,
-            ...result.data.data,
-            sections: Array.isArray(result.data.data.sections)
-              ? result.data.data.sections
-              : [],
-          };
-        });
-      } catch (error) {
-        console.error("Unable to load class sections:", error);
-      }
-    })();
-  };
-
-  const handleViewClick = (
-    row: Record<string, unknown>,
-  ) => {
-    const rowId = Number(row.id);
-    const selectedClass = data.find((classItem) => classItem.id === rowId);
-
-    if (!selectedClass) return;
-
-    setViewItem({ ...selectedClass, sections: [] });
-    setIsViewing(true);
-
-    void (async () => {
-      try {
-        const result = await api.get(`/class/get-class/${rowId}`);
-
-        if (!result?.data?.success) {
-          throw new Error("Unable to load class details.");
-        }
-
-        setViewItem((currentItem) => {
-          if (currentItem?.id !== rowId) return currentItem;
-
-          return {
-            ...currentItem,
-            ...result.data.data,
-            sections: Array.isArray(result.data.data.sections)
-              ? result.data.data.sections
-              : [],
-          };
-        });
-      } catch (error) {
-        console.error("Unable to load class details:", error);
-      } finally {
-        setIsViewing(false);
-      }
-    })();
-  };
-
-  const handleViewAllClasses = () => {
-    setAllClassesOpen(true);
-    setIsLoadingAllClasses(true);
-
-    void (async () => {
-      try {
-        const classesResult = await api.get("/class/get-classes", {
-          params: { status: "all" },
-        });
-
-        if (!classesResult?.data?.success || !Array.isArray(classesResult.data.data)) {
-          throw new Error("Unable to load classes.");
-        }
-
-        const classRows = classesResult.data.data as ClassItem[];
-        const detailedClasses = await Promise.all(
-          classRows.map(async (classItem) => {
-            const result = await api.get(`/class/get-class/${classItem.id}`);
-
-            if (!result?.data?.success) {
-              return { ...classItem, sections: [] };
-            }
-
-            return {
-              ...classItem,
-              ...result.data.data,
-              sections: Array.isArray(result.data.data.sections)
-                ? result.data.data.sections
-                : [],
-            } as ClassItem;
-          }),
-        );
-
-        setAllClasses(detailedClasses);
-      } catch (error) {
-        console.error("Unable to load all classes and sections:", error);
-        setAllClasses([]);
-      } finally {
-        setIsLoadingAllClasses(false);
-      }
-    })();
-  };
-
-  /**
-   * DELETE CLICK
-   */
-  const handleDeleteClick = (
-    row: Record<string, unknown>,
-  ) => {
-    const rowId = Number(row.id);
-
-    const selectedClass =
-      data.find(
-        (classItem) =>
-          classItem.id === rowId,
-      );
-
-    if (!selectedClass) {
-      return;
-    }
-
-    if (
-      statusFilter === "trash"
-    ) {
-      setPermanentDeleteItem(
-        selectedClass,
-      );
-    } else {
-      setDeleteItem(
-        selectedClass,
-      );
-    }
-  };
-
-  /**
-   * RESTORE CLICK
-   */
-  const handleRestoreClick = (
-    row: Record<string, unknown>,
-  ) => {
-    const rowId = Number(row.id);
-
-    const selectedClass =
-      data.find(
-        (classItem) =>
-          classItem.id === rowId,
-      );
-
-    if (selectedClass) {
-      setRestoreItem(
-        selectedClass,
-      );
-    }
+  const confirmAndReload = async (work: () => Promise<boolean>, close: () => void) => {
+    const ok = await work();
+    close();
+    if (ok) await reload();
   };
 
   return (
     <div>
-      <Breadcrumb
-        items={[
-          {
-            label: "Classes",
-          },
-        ]}
-      />
+      <Breadcrumb items={[{ label: "Classes" }]} />
 
       <PageHeader
         title="Classes"
-        description={`${data.length} class records`}
+        description={`Classes and their sections${sessionName ? ` for session ${sessionName}` : " for the current session"}. Students, subjects and class teachers are counted per section.`}
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={handleViewAllClasses}
-              className="inline-flex items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground transition hover:bg-muted"
-            >
-              <Eye className="size-4" />
-              View Classes & Sections
-            </button>
-            <button
-              onClick={() => setAddOpen(true)}
-              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-              data-testid="add-class-btn"
-            >
-              <Plus className="size-4" />
-              Add Class
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setFormItem("new")}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+            data-testid="add-class-btn"
+          >
+            <Plus className="h-4 w-4" />
+            Add Class
+          </button>
         }
       />
 
-      <div className="bg-card border border-border rounded-xl overflow-hidden">
-        <div className="p-5 border-b border-border">
-          <div className="flex flex-col lg:flex-row gap-4 lg:items-center">
-            <div className="relative max-w-sm">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-
-              <input
-                type="search"
-                placeholder="Search classes..."
-                value={search}
-                onChange={(e) => {
-                  setSearch(
-                    e.target.value,
-                  );
-
-                  setPage(1);
-                }}
-                className="w-full h-9 pl-9 pr-4 bg-muted rounded-lg text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
-                data-testid="classes-search"
-              />
-            </div>
-
-            <StatusTabs
-              options={
-                statusTabs
-              }
-              value={
-                statusFilter
-              }
-              onChange={(
-                value: StatusFilter,
-              ) => {
-                setStatusFilter(
-                  value,
-                );
-
-                setPage(1);
-              }}
-              disabled={
-                isLoading
-              }
-              className="lg:ml-auto"
-            />
-          </div>
-        </div>
-
-        <div className="px-6">
-          {isLoading ? (
-            <ListingSkeleton
-              columns={
-                columns.length
-              }
-              rows={10}
-            />
-          ) : (
-            <DataTable
-              columns={
-                columns
-              }
-              data={
-                paginatedData as Record<
-                  string,
-                  unknown
-                >[]
-              }
-              onEdit={
-                statusFilter !==
-                  "trash"
-                  ? handleEditClick
-                  : undefined
-              }
-              onView={handleViewClick}
-              onDelete={
-                statusFilter !==
-                  "trash"
-                  ? handleDeleteClick
-                  : undefined
-              }
-              onRestore={
-                statusFilter ===
-                  "trash"
-                  ? handleRestoreClick
-                  : undefined
-              }
-              onPermanentDelete={
-                statusFilter ===
-                  "trash"
-                  ? handleDeleteClick
-                  : undefined
-              }
-            />
-          )}
-        </div>
-
-        <div className="px-6 py-4 border-t border-border flex items-center justify-between">
-          <span className="text-sm text-muted-foreground">
-            Showing{" "}
-            {paginatedData.length}{" "}
-            of {filtered.length}{" "}
-            classes
-          </span>
-
-          <Pagination
-            currentPage={page}
-            totalPages={Math.max(
-              1,
-              Math.ceil(
-                filtered.length /
-                10,
-              ),
-            )}
-            onPageChange={
-              setPage
+      {/* Summary */}
+      {!isLoading && (
+        <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <SummaryTile icon={<GraduationCap className="h-5 w-5" />} label="Classes" value={totals.classes} tone="indigo" />
+          <SummaryTile icon={<Layers className="h-5 w-5" />} label="Sections" value={totals.sections} tone="violet" />
+          <SummaryTile icon={<Users className="h-5 w-5" />} label="Students enrolled" value={totals.students} tone="emerald" />
+          <SummaryTile
+            icon={<UserRound className="h-5 w-5" />}
+            label="Sections without class teacher"
+            value={totals.noTeacher}
+            tone={totals.noTeacher ? "amber" : "slate"}
+            action={
+              totals.noTeacher ? (
+                <Link to={classSectionPage} className="text-xs font-medium text-amber-700 underline-offset-2 hover:underline">
+                  Assign now →
+                </Link>
+              ) : undefined
             }
           />
         </div>
+      )}
+
+      <div className="overflow-hidden rounded-xl border border-border bg-card">
+        <div className="flex flex-col gap-3 border-b border-border p-4 lg:flex-row lg:items-center lg:gap-6">
+          <div className="relative w-full lg:max-w-sm">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="search"
+              placeholder="Search class, section or class teacher..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="h-9 w-full rounded-lg bg-muted pl-9 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+              data-testid="classes-search"
+            />
+          </div>
+          <StatusTabs options={statusTabs} value={statusFilter} onChange={setStatusFilter} disabled={isLoading} className="lg:ml-auto" />
+        </div>
+
+        {isLoading ? (
+          <div className="px-6">
+            <ListingSkeleton columns={5} rows={6} />
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
+              <GraduationCap className="h-6 w-6 text-muted-foreground" />
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {search ? `No classes match "${search}".` : statusFilter === "trash" ? "Trash is empty." : "No classes yet."}
+            </p>
+          </div>
+        ) : (
+          <ul className="divide-y divide-border">
+            {visible.map((item) => {
+              const index = classes.findIndex((c) => c.id === item.id);
+              return (
+                <ClassRow
+                  key={item.id}
+                  item={item}
+                  inTrash={statusFilter === "trash"}
+                  position={item.display_order ?? index + 1}
+                  canMoveUp={canReorder && index > 0 && !reordering}
+                  canMoveDown={canReorder && index < classes.length - 1 && !reordering}
+                  onMoveUp={() => move(index, -1)}
+                  onMoveDown={() => move(index, 1)}
+                  onView={() => setViewItem(item)}
+                  onEdit={() => setFormItem(item)}
+                  onDelete={() => setDeleteItem(item)}
+                  onRestore={() => setRestoreItem(item)}
+                  onPermanentDelete={() => setPermanentDeleteItem(item)}
+                />
+              );
+            })}
+          </ul>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-6 py-3 text-sm text-muted-foreground">
+          <span>
+            Showing {visible.length} of {statusFilter === "trash" ? trash.length : classes.length} classes
+          </span>
+          {canReorder && classes.length > 1 && <span className="text-xs">Use the arrows to change the order classes appear in across the app.</span>}
+        </div>
       </div>
 
-      {/* ADD */}
+      {formItem && (
+        <ClassFormModal
+          item={formItem === "new" ? null : formItem}
+          masterSections={masterSections}
+          onClose={() => setFormItem(null)}
+          onSaved={async () => {
+            setFormItem(null);
+            await reload();
+          }}
+          save={{ addclass, updateclass }}
+        />
+      )}
 
-      <ClassFormModal
-        isOpen={addOpen}
-        onClose={() =>
-          setAddOpen(false)
-        }
-        onSubmit={
-          handleAdd
-        }
-        isSubmitting={isCreating}
-        mode="create"
-      />
-
-      <ClassDetailsModal
-        isOpen={!!viewItem}
-        isLoading={isViewing}
-        classItem={viewItem}
-        onClose={() => setViewItem(null)}
-      />
-
-      <AllClassesSectionsModal
-        isOpen={allClassesOpen}
-        isLoading={isLoadingAllClasses}
-        classes={allClasses}
-        onClose={() => setAllClassesOpen(false)}
-      />
-
-
-      <ClassFormModal
-        isOpen={
-          !!editItem
-        }
-        onClose={() =>
-          setEditItem(null)
-        }
-        onSubmit={
-          handleEdit
-        }
-        initialValues={editItem}
-        onRemoveExistingSection={handleRemoveExistingSection}
-        onUpdateExistingSection={handleUpdateExistingSection}
-        mode="edit"
-        isSubmitting={isEditing}
-      />
-
+      <Modal isOpen={!!viewItem} onClose={() => setViewItem(null)} title="Class Details" size="lg">
+        {viewItem && (
+          <ClassDetails
+            item={viewItem}
+            classSectionPage={classSectionPage}
+            onEdit={
+              trash.some((t) => t.id === viewItem.id)
+                ? undefined
+                : () => {
+                    setFormItem(viewItem);
+                    setViewItem(null);
+                  }
+            }
+          />
+        )}
+      </Modal>
 
       <ConfirmModal
-        isOpen={
-          !!deleteItem
-        }
-        onClose={() =>
-          setDeleteItem(null)
-        }
-        onConfirm={
-          handleDelete
-        }
-        title="Delete Class"
-        description={`Are you sure you want to move "${deleteItem?.class_name ??
-          ""
-          }" to trash? You can restore it later.`}
+        isOpen={!!deleteItem}
+        onClose={() => setDeleteItem(null)}
+        onConfirm={() => confirmAndReload(() => deleteclass(deleteItem!.id), () => setDeleteItem(null))}
+        title="Move Class to Trash"
+        description={`Move "${deleteItem?.class_name ?? ""}" to the trash? It will be hidden everywhere until you restore it from the Trash tab.`}
         confirmLabel="Move to Trash"
       />
       <ConfirmModal
-        isOpen={
-          !!restoreItem
-        }
-        onClose={() =>
-          setRestoreItem(null)
-        }
-        onConfirm={
-          handleRestore
-        }
+        isOpen={!!restoreItem}
+        onClose={() => setRestoreItem(null)}
+        onConfirm={() => confirmAndReload(() => restoreclass(restoreItem!.id), () => setRestoreItem(null))}
         title="Restore Class"
-        description={`Are you sure you want to restore "${restoreItem?.class_name ??
-          ""
-          }"? It will be moved back to the active list.`}
-        confirmLabel="Restore Class"
+        description={`Restore "${restoreItem?.class_name ?? ""}"?`}
+        confirmLabel="Restore"
       />
       <ConfirmModal
-        isOpen={
-          !!permanentDeleteItem
-        }
-        onClose={() =>
-          setPermanentDeleteItem(
-            null,
-          )
-        }
-        onConfirm={
-          handlePermanentDelete
-        }
+        isOpen={!!permanentDeleteItem}
+        onClose={() => setPermanentDeleteItem(null)}
+        onConfirm={() => confirmAndReload(() => hardDeleteclass(permanentDeleteItem!.id), () => setPermanentDeleteItem(null))}
         title="Permanently Delete Class"
-        description={`Are you sure you want to permanently delete "${permanentDeleteItem?.class_name ??
-          ""
-          }"? This action cannot be undone.`}
+        description={`Permanently delete "${permanentDeleteItem?.class_name ?? ""}"? This cannot be undone. Classes that still have sections, students, exams or timetable entries in any session cannot be deleted.`}
         confirmLabel="Delete Permanently"
         variant="danger"
       />
@@ -1488,3 +338,556 @@ const Classes = () => {
 };
 
 export default Classes;
+
+/* ------------------------------------------------------------------ */
+/* Pieces                                                              */
+/* ------------------------------------------------------------------ */
+
+const TONES = {
+  indigo: "bg-[#eef0fd] text-[#1a1d70]",
+  violet: "bg-[#f2f3fe] text-[#2d319c]",
+  emerald: "bg-emerald-50 text-emerald-700",
+  amber: "bg-amber-50 text-amber-700",
+  slate: "bg-slate-100 text-slate-600",
+} as const;
+
+function SummaryTile({
+  icon,
+  label,
+  value,
+  tone,
+  action,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value: number;
+  tone: keyof typeof TONES;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-3.5">
+      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${TONES[tone]}`}>{icon}</div>
+      <div className="min-w-0">
+        <p className="text-xl font-bold leading-tight text-foreground">{value}</p>
+        <p className="truncate text-xs text-muted-foreground">{label}</p>
+        {action}
+      </div>
+    </div>
+  );
+}
+
+function IconButton({
+  title,
+  onClick,
+  disabled = false,
+  className = "",
+  children,
+}: {
+  title: string;
+  onClick: () => void;
+  disabled?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      onClick={disabled ? undefined : onClick}
+      disabled={disabled}
+      className={`inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors enabled:hover:bg-muted enabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35 ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function SectionChip({ section }: { section: ClassSection }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2 py-1 text-xs"
+      title={`${section.teacher_name ? `Class teacher: ${section.teacher_name}` : "No class teacher"} · ${plural(section.subject_count, "subject")}`}
+    >
+      <span className="font-semibold text-foreground">{section.name}</span>
+      <span className="text-muted-foreground">{section.student_count}</span>
+      {!section.teacher_id && <AlertTriangle className="h-3 w-3 text-amber-500" aria-label="No class teacher" />}
+    </span>
+  );
+}
+
+function ClassRow({
+  item,
+  inTrash,
+  position,
+  canMoveUp,
+  canMoveDown,
+  onMoveUp,
+  onMoveDown,
+  onView,
+  onEdit,
+  onDelete,
+  onRestore,
+  onPermanentDelete,
+}: {
+  item: ClassItem;
+  inTrash: boolean;
+  position: number;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onView: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onRestore: () => void;
+  onPermanentDelete: () => void;
+}) {
+  const students = studentsIn(item);
+  const canDelete = students === 0;
+
+  return (
+    <li className="flex flex-col gap-3 px-5 py-3.5 transition-colors hover:bg-muted/30 md:flex-row md:items-center md:gap-5">
+      {/* Order + name */}
+      <div className="flex min-w-0 items-center gap-3 md:w-64">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#eef0fd] text-sm font-bold text-[#1a1d70]">
+          {position}
+        </span>
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={onView} className="truncate text-left text-sm font-semibold text-foreground hover:underline">
+              {item.class_name}
+            </button>
+            {item.status === "inactive" && (
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">Inactive</span>
+            )}
+          </div>
+          <p className="truncate text-xs text-muted-foreground">{item.description || "No description"}</p>
+        </div>
+      </div>
+
+      {/* Sections */}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+        {item.sections.length ? (
+          item.sections.map((s) => <SectionChip key={s.relation_id} section={s} />)
+        ) : (
+          <span className="text-xs text-muted-foreground">{inTrash ? "—" : "No sections this session"}</span>
+        )}
+      </div>
+
+      {/* Students */}
+      <div className="flex items-center gap-1.5 text-sm text-muted-foreground md:w-28 md:justify-end">
+        <Users className="h-4 w-4" />
+        <span className="font-semibold text-foreground">{students}</span> students
+      </div>
+
+      {/* Actions */}
+      <div className="flex shrink-0 items-center gap-0.5">
+        {inTrash ? (
+          <>
+            <IconButton title="Restore" onClick={onRestore} className="enabled:hover:text-emerald-600">
+              <RotateCcw className="h-4 w-4" />
+            </IconButton>
+            <IconButton title="Delete permanently" onClick={onPermanentDelete} className="enabled:hover:bg-red-50 enabled:hover:text-red-600">
+              <Trash2 className="h-4 w-4" />
+            </IconButton>
+          </>
+        ) : (
+          <>
+            <IconButton title="Move up" onClick={onMoveUp} disabled={!canMoveUp}>
+              <ArrowUp className="h-4 w-4" />
+            </IconButton>
+            <IconButton title="Move down" onClick={onMoveDown} disabled={!canMoveDown}>
+              <ArrowDown className="h-4 w-4" />
+            </IconButton>
+            <IconButton title="View" onClick={onView}>
+              <Eye className="h-4 w-4" />
+            </IconButton>
+            <IconButton title="Edit" onClick={onEdit}>
+              <Pencil className="h-4 w-4" />
+            </IconButton>
+            <IconButton
+              title={canDelete ? "Move to trash" : `Has ${plural(students, "student")} this session; move them first`}
+              onClick={onDelete}
+              disabled={!canDelete}
+              className="enabled:hover:bg-red-50 enabled:hover:text-red-600"
+            >
+              <Trash2 className="h-4 w-4" />
+            </IconButton>
+          </>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function ClassDetails({
+  item,
+  classSectionPage,
+  onEdit,
+}: {
+  item: ClassItem;
+  classSectionPage: string;
+  onEdit?: () => void;
+}) {
+  const students = studentsIn(item);
+  const subjects = item.sections.reduce((sum, s) => sum + s.subject_count, 0);
+
+  return (
+    <div className="space-y-5 text-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-semibold text-foreground">{item.class_name}</h3>
+          <p className="text-muted-foreground">{item.description || "No description"}</p>
+        </div>
+        <span
+          className={`rounded-full px-2.5 py-0.5 text-xs font-semibold capitalize ${
+            item.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"
+          }`}
+        >
+          {item.status}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-3 gap-3">
+        <Stat label="Sections" value={item.sections.length} />
+        <Stat label="Students" value={students} />
+        <Stat label="Subjects" value={subjects} />
+      </div>
+
+      <div className="overflow-hidden rounded-xl border border-border">
+        <table className="w-full text-left">
+          <thead className="bg-muted/50 text-xs uppercase tracking-wide text-muted-foreground">
+            <tr>
+              <th className="px-4 py-2.5 font-medium">Section</th>
+              <th className="px-4 py-2.5 font-medium">Class teacher</th>
+              <th className="px-4 py-2.5 text-right font-medium">Students</th>
+              <th className="px-4 py-2.5 text-right font-medium">Subjects</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {item.sections.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
+                  No sections in this session yet.
+                </td>
+              </tr>
+            ) : (
+              item.sections.map((s) => (
+                <tr key={s.relation_id}>
+                  <td className="px-4 py-2.5">
+                    <span className="font-semibold text-foreground">{s.name}</span>
+                    {s.stream && s.stream !== s.name && <span className="ml-1.5 text-xs text-muted-foreground">({s.stream})</span>}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {s.teacher_name ?? (
+                      <span className="inline-flex items-center gap-1 text-amber-700">
+                        <AlertTriangle className="h-3.5 w-3.5" /> Not assigned
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-medium text-foreground">{s.student_count}</td>
+                  <td className="px-4 py-2.5 text-right text-muted-foreground">{s.subject_count}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+        <Link to={classSectionPage} className="text-sm font-medium text-primary underline-offset-2 hover:underline">
+          Manage class teachers →
+        </Link>
+        {onEdit && (
+          <button
+            type="button"
+            onClick={onEdit}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90"
+          >
+            <Pencil className="h-4 w-4" /> Edit Class
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="rounded-lg bg-muted/40 px-3 py-2.5">
+      <p className="text-lg font-bold text-foreground">{value}</p>
+      <p className="text-xs text-muted-foreground">{label}</p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Add / edit form                                                     */
+/* ------------------------------------------------------------------ */
+
+type SaveFns = Pick<ReturnType<typeof useClass>, "addclass" | "updateclass">;
+
+function ClassFormModal({
+  item,
+  masterSections,
+  onClose,
+  onSaved,
+  save,
+}: {
+  item: ClassItem | null;
+  masterSections: MasterSection[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  save: SaveFns;
+}) {
+  const isEdit = Boolean(item);
+  const [name, setName] = useState(item?.class_name ?? "");
+  const [status, setStatus] = useState<"active" | "inactive">(item?.status ?? "active");
+  const [description, setDescription] = useState(item?.description ?? "");
+  // Section ids that should be attached after saving.
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set(item?.sections.map((s) => s.id) ?? []));
+  // New section names typed by the user (created or reused by name on the server).
+  const [newNames, setNewNames] = useState<string[]>([]);
+  const [newName, setNewName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const existingById = useMemo(() => new Map((item?.sections ?? []).map((s) => [s.id, s])), [item]);
+
+  // Master sections plus any attached section that is no longer in the active master list.
+  const choices = useMemo(() => {
+    const map = new Map<number, { id: number; name: string }>();
+    for (const s of masterSections) map.set(Number(s.id), { id: Number(s.id), name: s.name });
+    for (const s of item?.sections ?? []) if (!map.has(s.id)) map.set(s.id, { id: s.id, name: s.name });
+    return [...map.values()];
+  }, [masterSections, item]);
+
+  const toggle = (id: number) => {
+    const existing = existingById.get(id);
+    if (existing && selectedIds.has(id) && sectionInUse(existing)) {
+      toast.error(
+        `Section ${existing.name} has ${plural(existing.student_count, "student")} and ${plural(existing.subject_count, "subject")}. Move them before removing it.`,
+      );
+      return;
+    }
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const addNewName = () => {
+    const value = newName.trim();
+    if (!value) return;
+    const match = choices.find((c) => c.name.trim().toLowerCase() === value.toLowerCase());
+    if (match) {
+      // Already exists: just select it.
+      setSelectedIds((prev) => new Set(prev).add(match.id));
+    } else if (!newNames.some((n) => n.toLowerCase() === value.toLowerCase())) {
+      setNewNames((prev) => [...prev, value]);
+    }
+    setNewName("");
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const className = name.trim();
+    if (!className) {
+      setError("Class name is required.");
+      return;
+    }
+    setError("");
+    setSaving(true);
+
+    try {
+      const toAdd = [
+        ...[...selectedIds].filter((id) => !existingById.has(id)).map((id) => ({ id })),
+        ...newNames.map((n) => ({ name: n })),
+      ];
+      const toRemove = [...existingById.keys()].filter((id) => !selectedIds.has(id));
+
+      if (isEdit && item) {
+        const ok = await save.updateclass({
+          id: item.id,
+          class_name: className,
+          status,
+          description: description.trim(),
+          ...(toAdd.length ? { sections: toAdd } : {}),
+        });
+        if (!ok) return;
+
+        for (const sectionId of toRemove) {
+          try {
+            await api.delete(`/class/remove-section/${item.id}/${sectionId}`, { skipSuccessToast: true });
+          } catch {
+            // The API client shows why (e.g. students still in the section); keep going.
+          }
+        }
+      } else {
+        const ok = await save.addclass({
+          class_name: className,
+          status,
+          description: description.trim(),
+          sections: toAdd,
+        });
+        if (!ok) return;
+      }
+
+      await onSaved();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const selectedCount = selectedIds.size + newNames.length;
+
+  return (
+    <Modal isOpen onClose={saving ? () => {} : onClose} title={isEdit ? `Edit ${item?.class_name}` : "Add Class"} size="lg">
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <label className="block sm:col-span-2">
+            <span className="mb-1.5 block text-sm font-medium text-foreground">
+              Class name <span className="text-red-500">*</span>
+            </span>
+            <input
+              autoFocus
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Class 6, LKG"
+              maxLength={50}
+              className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1.5 block text-sm font-medium text-foreground">Status</span>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as "active" | "inactive")}
+              className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+            >
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </label>
+          <label className="block sm:col-span-3">
+            <span className="mb-1.5 block text-sm font-medium text-foreground">Description</span>
+            <input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Optional, e.g. Upper primary section"
+              className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+            />
+          </label>
+        </div>
+
+        <div>
+          <div className="mb-2 flex items-baseline justify-between">
+            <span className="text-sm font-medium text-foreground">Sections this session</span>
+            <span className="text-xs text-muted-foreground">{selectedCount} selected</span>
+          </div>
+          <p className="mb-3 text-xs text-muted-foreground">
+            Click to add or remove a section. Sections that already have students or subjects are locked.
+          </p>
+
+          <div className="flex flex-wrap gap-2">
+            {choices.map((c) => {
+              const selected = selectedIds.has(c.id);
+              const existing = existingById.get(c.id);
+              const locked = Boolean(existing && sectionInUse(existing));
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => toggle(c.id)}
+                  title={
+                    locked
+                      ? `${plural(existing!.student_count, "student")}, ${plural(existing!.subject_count, "subject")}`
+                      : selected
+                        ? "Click to remove"
+                        : "Click to add"
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors ${
+                    selected
+                      ? "border-[#1a1d70] bg-[#1a1d70] text-white"
+                      : "border-border bg-background text-foreground hover:border-[#4a4ebd] hover:text-[#1a1d70]"
+                  }`}
+                >
+                  {selected ? locked ? <Lock className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                  {c.name}
+                  {existing && <span className={selected ? "text-white/70" : "text-muted-foreground"}>· {existing.student_count}</span>}
+                </button>
+              );
+            })}
+
+            {newNames.map((n) => (
+              <span
+                key={n}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[#1a1d70] bg-[#eef0fd] px-3 py-1.5 text-sm font-medium text-[#1a1d70]"
+              >
+                {n} <span className="text-xs">(new)</span>
+                <button type="button" onClick={() => setNewNames((prev) => prev.filter((x) => x !== n))} aria-label={`Remove ${n}`}>
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+
+          <div className="mt-3 flex gap-2">
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addNewName();
+                }
+              }}
+              placeholder="New section name, e.g. C"
+              maxLength={30}
+              className="h-9 flex-1 rounded-lg border border-border bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+            />
+            <button
+              type="button"
+              onClick={addNewName}
+              disabled={!newName.trim()}
+              className="rounded-lg border border-border px-3 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
+            >
+              Add section
+            </button>
+          </div>
+        </div>
+
+        {isEdit && (
+          <p className="flex items-start gap-2 rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
+            <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            Class teachers are assigned on the Class &amp; Section page. Subjects are managed on the Subjects page.
+          </p>
+        )}
+
+        {error && <p className="text-sm text-red-600">{error}</p>}
+
+        <div className="flex justify-end gap-3 border-t border-border pt-4">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground hover:bg-muted disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
+          >
+            {saving && <LoaderCircle className="h-4 w-4 animate-spin" />}
+            {saving ? "Saving..." : isEdit ? "Save Changes" : "Add Class"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

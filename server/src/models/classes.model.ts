@@ -1,4 +1,28 @@
 import { query } from "../db/query.js";
+import pool from "../config/database.js";
+import { AppError } from "../utils/AppError.js";
+
+/** One section of a class in an academic year, with live counts. */
+export interface ClassOverviewSection {
+  relation_id: number;
+  id: number;
+  name: string;
+  stream: string | null;
+  teacher_id: number | null;
+  teacher_name: string | null;
+  student_count: number;
+  subject_count: number;
+}
+
+export interface ClassOverview extends Class {
+  sections: ClassOverviewSection[];
+}
+
+/** What is linked to a class (or one of its sections) in an academic year. */
+export interface ClassUsage {
+  students: number;
+  subjects: number;
+}
 
 export interface Class {
   id: number;
@@ -90,6 +114,153 @@ export class ClassModel {
     `, values);
 
     return result.rows;
+  }
+
+  /**
+   * Classes with their sections for one academic year, including class teacher,
+   * student and subject counts — everything the Classes page needs in one query.
+   */
+  static async findOverview(
+    statusFilter: string,
+    academicYearId: number,
+  ): Promise<ClassOverview[]> {
+    let whereClause = "WHERE c.deleted_at IS NULL";
+    const values: unknown[] = [academicYearId];
+
+    if (statusFilter === "trash") {
+      whereClause = "WHERE c.deleted_at IS NOT NULL";
+    } else if (statusFilter === "active" || statusFilter === "inactive") {
+      whereClause = "WHERE c.deleted_at IS NULL AND c.status = $2";
+      values.push(statusFilter);
+    }
+
+    const result = await query<ClassOverview>(`
+      SELECT
+        c.id, c.class_name, c.status, c.description, c.display_order,
+        c.created_at, c.updated_at, c.deleted_at,
+        COALESCE(sec.sections, '[]'::json) AS sections
+      FROM ${tableName} c
+      LEFT JOIN LATERAL (
+        SELECT json_agg(
+          json_build_object(
+            'relation_id', csr.id,
+            'id', s.id,
+            'name', s.name,
+            'stream', st.name,
+            'teacher_id', csr.teacher_id,
+            'teacher_name', NULLIF(CONCAT_WS(' ', t.first_name, t.last_name), ''),
+            'student_count', (
+              SELECT COUNT(*)::int
+              FROM student_class_relation scr
+              INNER JOIN students stu ON stu.id = scr.student_id AND stu.deleted_at IS NULL
+              WHERE scr.class_section_id = csr.id AND scr.deleted_at IS NULL
+            ),
+            'subject_count', (
+              SELECT COUNT(*)::int
+              FROM subjects sb
+              WHERE sb.class_section_id = csr.id AND sb.deleted_at IS NULL
+            )
+          )
+          ORDER BY s.display_order ASC NULLS LAST, s.id ASC
+        ) AS sections
+        FROM class_section_relation csr
+        INNER JOIN section s ON s.id = csr.section_id AND s.deleted_at IS NULL
+        LEFT JOIN stream st ON st.id = s.stream_id
+        LEFT JOIN teachers t ON t.id = csr.teacher_id
+        WHERE csr.class_id = c.id
+          AND csr.academic_year_id = $1
+          AND csr.deleted_at IS NULL
+      ) sec ON TRUE
+      ${whereClause}
+      ORDER BY c.display_order ASC NULLS LAST, c.id ASC
+    `, values);
+
+    return result.rows;
+  }
+
+  /** Case-insensitive check for another (not trashed) class with this name. */
+  static async nameExists(name: string, excludeId?: number): Promise<boolean> {
+    const result = await query(`
+      SELECT 1 FROM ${tableName}
+      WHERE LOWER(TRIM(class_name)) = LOWER(TRIM($1))
+        AND deleted_at IS NULL
+        ${excludeId ? "AND id <> $2" : ""}
+      LIMIT 1
+    `, excludeId ? [name, excludeId] : [name]);
+
+    return result.rows.length > 0;
+  }
+
+  static async nextDisplayOrder(): Promise<number> {
+    const result = await query<{ next: number }>(
+      `SELECT COALESCE(MAX(display_order), 0) + 1 AS next FROM ${tableName}`,
+    );
+    return Number(result.rows[0]?.next ?? 1);
+  }
+
+  /** Students and subjects linked to a class (optionally one section) in a year. */
+  static async usage(
+    classId: number,
+    academicYearId: number,
+    sectionId?: number,
+  ): Promise<ClassUsage> {
+    const values: unknown[] = [classId, academicYearId];
+    let sectionFilter = "";
+    if (sectionId !== undefined) {
+      values.push(sectionId);
+      sectionFilter = "AND csr.section_id = $3";
+    }
+
+    const result = await query<ClassUsage>(`
+      SELECT
+        (SELECT COUNT(*)::int
+           FROM student_class_relation scr
+           INNER JOIN class_section_relation csr ON csr.id = scr.class_section_id
+           INNER JOIN students stu ON stu.id = scr.student_id AND stu.deleted_at IS NULL
+          WHERE csr.class_id = $1 AND csr.academic_year_id = $2
+            AND csr.deleted_at IS NULL AND scr.deleted_at IS NULL ${sectionFilter}) AS students,
+        (SELECT COUNT(*)::int
+           FROM subjects sb
+           INNER JOIN class_section_relation csr ON csr.id = sb.class_section_id
+          WHERE csr.class_id = $1 AND csr.academic_year_id = $2
+            AND csr.deleted_at IS NULL AND sb.deleted_at IS NULL ${sectionFilter}) AS subjects
+    `, values);
+
+    return result.rows[0] ?? { students: 0, subjects: 0 };
+  }
+
+  /**
+   * Sets display_order to the position in `orderedIds` (1, 2, 3...).
+   * Runs in a transaction and clears the orders first, because display_order is unique.
+   */
+  static async reorder(orderedIds: number[]): Promise<void> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `UPDATE ${tableName} SET display_order = NULL WHERE id = ANY($1::int[])`,
+        [orderedIds],
+      );
+      // Classes not in the list keep their order but must not collide with the new ones.
+      await client.query(
+        `UPDATE ${tableName} SET display_order = NULL
+          WHERE display_order IS NOT NULL AND display_order <= $1`,
+        [orderedIds.length],
+      );
+      await client.query(
+        `UPDATE ${tableName} AS c
+            SET display_order = v.position, updated_at = CURRENT_TIMESTAMP
+           FROM UNNEST($1::int[]) WITH ORDINALITY AS v(id, position)
+          WHERE c.id = v.id`,
+        [orderedIds],
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   static async findById(id: number): Promise<Class | null> {
@@ -264,8 +435,9 @@ export class ClassModel {
   }
 
   static async hardDelete(id: number): Promise<boolean> {
+    // Only classes already in the trash can be removed for good.
     const result = await query(
-      `DELETE FROM ${tableName} WHERE id = $1`,
+      `DELETE FROM ${tableName} WHERE id = $1 AND deleted_at IS NOT NULL`,
       [id],
     );
 
@@ -377,24 +549,35 @@ export class ClassModel {
         `, [sectionId]);
 
         if (!sectionExists.rows[0]) {
-          throw new Error(`Section with ID ${sectionId} was not found.`);
+          throw new AppError(`Section with ID ${sectionId} was not found.`, 404);
         }
       } else {
         if (!sectionData.name?.trim()) {
-          throw new Error("Section name is required for a new section.");
+          throw new AppError("Section name is required for a new section.", 400);
         }
 
-        const newSection = await query<{ id: number }>(`
-          INSERT INTO section (name, description, display_order)
-          VALUES ($1, $2, $3)
-          RETURNING id
-        `, [
-          sectionData.name.trim(),
-          sectionData.description ?? null,
-          sectionData.display_order ?? null,
-        ]);
+        // Reuse an existing section with the same name instead of creating a duplicate.
+        const existingSection = await query<{ id: number }>(`
+          SELECT id FROM section
+          WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) AND deleted_at IS NULL
+          ORDER BY id ASC
+          LIMIT 1
+        `, [sectionData.name]);
 
-        sectionId = newSection.rows[0]?.id;
+        if (existingSection.rows[0]) {
+          sectionId = Number(existingSection.rows[0].id);
+        } else {
+          const newSection = await query<{ id: number }>(`
+            INSERT INTO section (name, description, status)
+            VALUES ($1, $2, 'active')
+            RETURNING id
+          `, [
+            sectionData.name.trim(),
+            sectionData.description ?? null,
+          ]);
+
+          sectionId = Number(newSection.rows[0]?.id);
+        }
       }
 
       if (!sectionId || usedSectionIds.has(sectionId)) continue;
@@ -475,14 +658,14 @@ export class ClassModel {
       );
 
       if (!updatedSection) {
-        throw new Error("Unable to update the selected section.");
+        throw new AppError("Unable to update the selected section.", 400);
       }
     }
   }
 
   private static requireAcademicYearId(academicYearId?: number): number {
     if (!Number.isInteger(academicYearId) || !academicYearId || academicYearId <= 0) {
-      throw new Error("Valid academic year is required when adding sections.");
+      throw new AppError("Valid academic year is required when adding sections.", 400);
     }
 
     return academicYearId;

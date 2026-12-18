@@ -14,11 +14,11 @@ router.use(isAuthenticated, withAcademicYearContext);
 
 router.get("/get-students", StudentController.findAll);
 router.get("/get-student/:id", StudentController.findById);
-router.post("/add-student", StudentController.create);
-router.post("/update-student", StudentController.update);
-router.delete("/delete-student/:id", StudentController.delete);
-router.post("/restore-student/:id", StudentController.restore);
-router.delete("/permanent-delete-student/:id", StudentController.permanentDelete);
+router.post("/add-student", authorizeRoles("admin"), StudentController.create);
+router.post("/update-student", authorizeRoles("admin"), StudentController.update);
+router.delete("/delete-student/:id", authorizeRoles("admin"), StudentController.delete);
+router.post("/restore-student/:id", authorizeRoles("admin"), StudentController.restore);
+router.delete("/permanent-delete-student/:id", authorizeRoles("admin"), StudentController.permanentDelete);
 router.post(
   "/upload-photo",
   authorizeRoles("admin", "teacher"),

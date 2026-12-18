@@ -11,6 +11,7 @@
  *
  * Runs in a single transaction: if anything fails, nothing is changed.
  */
+import fs from "node:fs";
 import pg from "pg";
 import bcrypt from "bcrypt";
 
@@ -772,6 +773,9 @@ try {
     ["student_id", "class_section_id", "academic_year_id", "created_at"],
     students.flatMap((s) => s.enrolments.map((cs) => ({ student_id: s.id, class_section_id: cs.id, academic_year_id: cs.session.id, created_at: `${cs.session.year}-04-01 09:00:00` }))),
   );
+
+  // Roll numbers 1, 2, 3… A–Z within each section (adds the column if missing).
+  await client.query(fs.readFileSync(new URL("../migrations/0006_student_roll_no.sql", import.meta.url), "utf8"));
 
   /* ----- exams, assignments, marks ----- */
   log("Creating exams and marks...");

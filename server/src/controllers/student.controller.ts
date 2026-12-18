@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from "express";
 import bcrypt from "bcrypt";
 import multer from "multer";
+import { assertPasswordLength, getPasswordMinLength } from "../utils/appSettings.js";
 
 import {
   StudentModel,
@@ -232,7 +233,7 @@ export class StudentController {
       const limitValue = Number(Array.isArray(limitParam) ? limitParam[0] : limitParam ?? "10");
 
       const page = Number.isInteger(pageValue) && pageValue > 0 ? pageValue : 1;
-      const limit = [5, 10, 20].includes(limitValue) ? limitValue : 10;
+      const limit = Number.isInteger(limitValue) && limitValue > 0 ? Math.min(limitValue, 1000) : 10;
 
       const classIdValue = Number(Array.isArray(classIdParam) ? classIdParam[0] : classIdParam);
       const sectionIdValue = Number(Array.isArray(sectionIdParam) ? sectionIdParam[0] : sectionIdParam);
@@ -246,6 +247,14 @@ export class StudentController {
       const search = (Array.isArray(searchParam) ? searchParam[0] : searchParam);
       const searchText = typeof search === "string" ? search.trim().slice(0, 100) : "";
 
+            const readRoll = (value: unknown) => {
+        const n = Number(Array.isArray(value) ? value[0] : value);
+        return Number.isInteger(n) && n > 0 && n <= 9999 ? n : undefined;
+      };
+      let rollFrom = readRoll(req.query.roll_from);
+      let rollTo = readRoll(req.query.roll_to);
+      if (rollFrom && rollTo && rollFrom > rollTo) [rollFrom, rollTo] = [rollTo, rollFrom];
+
       const result = await StudentModel.findByStatus(
         status,
         page,
@@ -254,6 +263,12 @@ export class StudentController {
         sectionId,
         classSectionId,
         searchText || undefined,
+                rollFrom || rollTo ? { from: rollFrom, to: rollTo } : undefined,
+                req.query.sort === "recent" ? "recent" : "roll",
+        (() => {
+          const focus = Number(req.query.focus_id);
+          return Number.isInteger(focus) && focus > 0 ? focus : null;
+        })(),
       );
 
       res.status(200).json({
@@ -295,12 +310,8 @@ export class StudentController {
         return next(new AppError("First name is required", 400));
       }
 
-      const password = String(body.password ?? "");
-      if (password.length < 6) {
-        return next(
-          new AppError("Password must be at least 6 characters", 400),
-        );
-      }
+            const password = String(body.password ?? "");
+      await assertPasswordLength(password);
 
       const email = cleanString(body.email as string)?.toLowerCase();
       const phone = cleanString(body.phone as string);
@@ -445,11 +456,7 @@ export class StudentController {
       let hashedPassword: string | undefined;
       const rawPassword = cleanString(body.password as string);
       if (rawPassword) {
-        if (rawPassword.length < 6) {
-          return next(
-            new AppError("Password must be at least 6 characters", 400),
-          );
-        }
+                await assertPasswordLength(rawPassword);
         hashedPassword = await bcrypt.hash(rawPassword, 10);
       }
       const classSectionId = Number(body.class_section_id);
@@ -543,6 +550,16 @@ export class StudentController {
         return next(new AppError("Invalid student ID", 400));
       }
 
+      const clash = await StudentModel.restoreClash(id);
+      if (clash) {
+        return next(
+          new AppError(
+            `Can't restore: ${clash.field} ${clash.value} is now used by ${clash.name}. Change it on one of them first.`,
+            409,
+          ),
+        );
+      }
+
       const student = await StudentModel.restore(id);
 
       if (!student) {
@@ -579,11 +596,34 @@ export class StudentController {
         return next(new AppError("Invalid student ID", 400));
       }
 
+      const links = await StudentModel.links(id);
+      const linked = [
+        links.marks && `${links.marks} mark${links.marks === 1 ? "" : "s"}`,
+        links.attendance && `${links.attendance} attendance record${links.attendance === 1 ? "" : "s"}`,
+        links.marksheets && `${links.marksheets} marksheet${links.marksheets === 1 ? "" : "s"}`,
+      ].filter(Boolean);
+      if (linked.length) {
+        return next(
+          new AppError(
+            `Can't delete permanently: this student has ${linked.join(", ")} (including past sessions). Keep them in the trash instead.`,
+            409,
+          ),
+        );
+      }
+
       const photo = await StudentModel.getMetaValue(id, "profile_image");
-      const deleted = await StudentModel.hardDelete(id);
+      let deleted = false;
+      try {
+        deleted = await StudentModel.hardDelete(id);
+      } catch (error) {
+        if ((error as PostgreSQLError).code === "23503") {
+          return next(new AppError("Can't delete permanently: this student is still linked to school records.", 409));
+        }
+        throw error;
+      }
 
       if (!deleted) {
-        return next(new AppError("Student not found or already deleted", 404));
+        return next(new AppError("Only students in the trash can be deleted permanently.", 404));
       }
 
       await studentPhotoUpload.deleteStored(photo);
@@ -636,6 +676,8 @@ export class StudentController {
       }> = [];
       const invalidRows: Array<{ rowNumber: number; errors: string[] }> = [];
 
+            const passwordMinLength = await getPasswordMinLength();
+
       for (let rowIndex = 0; rowIndex < rawRows.length; rowIndex += 1) {
         const row = rawRows[rowIndex];
 
@@ -645,6 +687,7 @@ export class StudentController {
             generationType: settings.generationType,
             prefix: settings.prefix,
             requiredLength: settings.requiredLength,
+            passwordMinLength,
           },
           {
             existingEmails,

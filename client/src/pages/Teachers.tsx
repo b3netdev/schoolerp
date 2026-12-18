@@ -14,11 +14,13 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  IdCard,
   LoaderCircle,
   Plus,
   Search,
   Upload,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 
 import {
   DataTable,
@@ -200,6 +202,15 @@ const EMPTY_CHECK_STATUS: FieldCheckStatus = {
   message: "",
 };
 
+/** Optional fields that may be emptied when editing a teacher. */
+const CLEARABLE_FIELDS = [
+  "last_name", "email", "phone", "alternate_phone", "gender", "date_of_birth", "blood_group",
+  "marital_status", "current_address", "permanent_address", "city", "state", "country", "pincode",
+  "qualification", "specialization", "experience_years", "joining_date", "employment_type",
+  "basic_salary", "bank_name", "bank_account_number", "ifsc_code", "pan_number",
+  "emergency_contact_name", "emergency_contact_phone", "emergency_contact_relation", "remarks",
+] as const;
+
 const EMPLOYEE_CODE_CHECK_AT =
   "teacher";
 
@@ -220,6 +231,10 @@ const columns: Column[] = [
   {
     key: "phone",
     label: "Phone",
+  },
+  {
+    key: "duties",
+    label: "This session",
   },
   {
     key: "status",
@@ -778,6 +793,20 @@ const createTeacherValidationSchema = (
   });
 };
 
+
+/** Short summary of current-session duties for the list. */
+function describeDuties(teacher: Teacher): string {
+  const t = teacher as Teacher & {
+    period_count?: number;
+    class_teacher_of?: string[];
+    exam_assign_count?: number;
+  };
+  const parts: string[] = [];
+  if (t.period_count) parts.push(`${t.period_count} periods/wk`);
+  if (t.class_teacher_of?.length) parts.push(`Class teacher ${t.class_teacher_of.join(", ")}`);
+  if (t.exam_assign_count) parts.push(`${t.exam_assign_count} exam papers`);
+  return parts.length ? parts.join(" · ") : "—";
+}
 
 function getFullName(
   teacher: Teacher,
@@ -3483,22 +3512,60 @@ export default function Teachers() {
       "all",
     );
 
+  // Search runs on the server across all teachers, not just this page.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+    /*
+   * After a save: the teacher to show. loadTeachers asks the server for the
+   * page that holds it, jumps there, then scrolls to and highlights the row.
+   */
+  const focusRef = useRef<number | null>(null);
+  // Page we already loaded ourselves (so the page-change effect doesn't load it again).
+  const skipLoadForPage = useRef<number | null>(null);
+  const [highlightId, setHighlightId] = useState<number | null>(null);
+  const [scrollToId, setScrollToId] = useState<number | null>(null);
+
   const loadTeachers =
     async (
       status: StatusFilter,
       currentPage = page,
       currentLimit = itemsPerPage,
+      searchText = debouncedSearch,
     ) => {
+      const focusId = focusRef.current;
       try {
-        setIsLoading(true);
+        // A refresh for a just-saved teacher stays in place (no skeleton).
+        if (!focusId) setIsLoading(true);
 
         const response = await getTeachers(
           status,
           currentPage,
           currentLimit,
+          searchText,
+          focusId,
         );
 
-        if (response?.success && currentPage > response.data.totalPages) {
+        if (focusId && response?.success) {
+          focusRef.current = null;
+          if (response.data.focus_found === false && (status !== "all" || searchText)) {
+            // Hidden by the tab or the search: show everyone and try again.
+            // Clearing either one re-runs the load effect, which keeps the focus.
+            focusRef.current = focusId;
+            setSearch("");
+            setDebouncedSearch("");
+            if (status !== "all") setStatusFilter("all");
+            return;
+          }
+          if (response.data.page !== currentPage) {
+            skipLoadForPage.current = response.data.page;
+            setPage(response.data.page);
+          }
+          if (response.data.focus_found) setScrollToId(focusId);
+        } else if (response?.success && currentPage > response.data.totalPages) {
           setPage(Math.max(1, response.data.totalPages));
         }
       } catch (error) {
@@ -3511,7 +3578,11 @@ export default function Teachers() {
       }
     };
 
-  useEffect(() => {
+    useEffect(() => {
+    if (skipLoadForPage.current === page) {
+      skipLoadForPage.current = null;
+      return;
+    }
     void loadTeachers(
       statusFilter,
       page,
@@ -3521,7 +3592,34 @@ export default function Teachers() {
     void getClasses();
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter, page, itemsPerPage]);
+  }, [statusFilter, page, itemsPerPage, debouncedSearch]);
+
+    // Scroll to the saved teacher once its page has rendered, then highlight it briefly.
+  useEffect(() => {
+    if (scrollToId === null || isLoading) return;
+    const frame = requestAnimationFrame(() => {
+      document.querySelector(`[data-row-id="${scrollToId}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightId(scrollToId);
+      setScrollToId(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scrollToId, isLoading, teachers]);
+
+  useEffect(() => {
+    if (highlightId === null) return;
+    const timer = window.setTimeout(() => setHighlightId(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [highlightId]);
+
+  const showSavedTeacher = (id: number | undefined) => {
+    if (!id) return;
+    focusRef.current = id;
+    if (statusFilter === "trash") {
+      setStatusFilter("all"); // the effect loads with the focus
+    } else {
+      void loadTeachers(statusFilter, page, itemsPerPage);
+    }
+  };
 
   const teacherFormOpen =
     addOpen ||
@@ -3717,58 +3815,14 @@ export default function Teachers() {
             getProfileImageUrl(
               teacher.profile_image,
             ),
+
+          duties: describeDuties(teacher),
         }),
       );
     }, [teachers]);
 
-  const filtered =
-    useMemo(() => {
-      const keyword =
-        search
-          .trim()
-          .toLowerCase();
-
-      if (!keyword) {
-        return tableData;
-      }
-
-      return tableData.filter(
-        (teacher) =>
-          teacher.employee_code
-            ?.toLowerCase()
-            .includes(
-              keyword,
-            ) ||
-          teacher.full_name
-            .toLowerCase()
-            .includes(
-              keyword,
-            ) ||
-          teacher.email
-            ?.toLowerCase()
-            .includes(
-              keyword,
-            ) ||
-          teacher.phone
-            ?.toLowerCase()
-            .includes(
-              keyword,
-            ) ||
-          teacher.qualification
-            ?.toLowerCase()
-            .includes(
-              keyword,
-            ) ||
-          teacher.specialization
-            ?.toLowerCase()
-            .includes(
-              keyword,
-            ),
-      );
-    }, [
-      search,
-      tableData,
-    ]);
+  // The server already applied the search.
+  const filtered = tableData;
 
   const totalPages =
     Math.max(1, pagination.totalPages || 1);
@@ -3828,8 +3882,9 @@ export default function Teachers() {
           payload,
         );
 
-      if (data) {
+            if (data) {
         setAddOpen(false);
+        showSavedTeacher(typeof data === "object" ? Number(data.id) : undefined);
       }
     };
 
@@ -3854,15 +3909,24 @@ export default function Teachers() {
         // Sent even when empty so removing the photo clears it.
         profile_image:
           values.profile_image.trim(),
-      };
+      } as Record<string, unknown>;
+
+      // A field emptied in the form is sent as "" so the server clears it
+      // (leaving it out would keep the old value).
+      for (const key of CLEARABLE_FIELDS) {
+        const raw = (values as unknown as Record<string, unknown>)[key];
+        if (raw === "" || raw === null || raw === undefined) payload[key] = "";
+      }
 
       const result =
         await updateteacher(
-          payload,
+          payload as unknown as Parameters<typeof updateteacher>[0],
         );
 
-      if (result) {
+            if (result) {
+        const savedId = Number(editItem.id);
         setEditItem(null);
+        showSavedTeacher(savedId);
       }
     };
 
@@ -3999,6 +4063,13 @@ export default function Teachers() {
         description={`${pagination.total} teaching staff members`}
         action={
           <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/admin/id-cards?type=teacher"
+              className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              <IdCard className="h-4 w-4" />
+              ID Cards
+            </Link>
             <button
               onClick={() => handleExportTeachers("csv")}
               className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted"
@@ -4121,7 +4192,7 @@ export default function Teachers() {
                 }}
                 className="h-9 rounded-lg border border-border bg-background px-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
               >
-                {[5, 10, 20].map((limit) => (
+                {[10, 20, 50].map((limit) => (
                   <option key={limit} value={limit}>
                     {limit}
                   </option>
@@ -4162,7 +4233,8 @@ export default function Teachers() {
               }
             />
           ) : (
-            <DataTable
+                        <DataTable
+              highlightId={highlightId}
               columns={
                 columns
               }
@@ -4410,6 +4482,13 @@ export default function Teachers() {
                       "-"}
                   </p>
                 </div>
+                <Link
+                  to={`/admin/id-cards?type=teacher&ids=${viewItem.id}`}
+                  className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  <IdCard className="h-4 w-4" />
+                  ID card
+                </Link>
               </div>
             </div>
 

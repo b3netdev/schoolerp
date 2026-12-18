@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, Search, LoaderCircle, Upload, Download, FileSpreadsheet } from "lucide-react";
+import { Plus, Search, LoaderCircle, Upload, Download, FileSpreadsheet, IdCard } from "lucide-react";
+import { Link } from "react-router-dom";
 import { DataTable, Column } from "@/components/tables/DataTable";
 import { FormModal, FieldDef, FormValues } from "@/components/common/FormModal";
 import { ConfirmModal } from "@/components/common/ConfirmModal";
@@ -22,7 +23,7 @@ import useSettings from "@/hooks/useSettngs"
 import useClassSection from "@/hooks/useClassSection";
 import type { Student } from "../../redux/slicers/studentSlicer";
 
-type StudentTableRow = Student & { full_name: string; class_label: string; avatar_url?: string };
+type StudentTableRow = Student & { full_name: string; class_label: string; roll_label: string; avatar_url?: string };
 
 const statusTabs: StatusTabOption<StudentStatusFilter>[] = [
   { value: "all", label: "All" },
@@ -32,6 +33,7 @@ const statusTabs: StatusTabOption<StudentStatusFilter>[] = [
 ];
 
 const columns: Column[] = [
+  { key: "roll_label", label: "Roll", width: "70px" },
   { key: "student_code", label: "Student Code" },
   { key: "full_name", label: "Student", type: "avatar-text" },
   { key: "class_label", label: "Class" },
@@ -61,6 +63,19 @@ function getClassLabel(student: Student): string {
 }
 
 const SEARCH_DEBOUNCE_MS = 350;
+
+/** "5" → roll 5; "1-10" (or "1 to 10") → rolls 1 to 10; "10-" → 10 and up. Invalid → null. */
+function parseRollFilter(text: string): { from?: number; to?: number } | null {
+  const value = text.trim();
+  if (!value) return {};
+  const single = value.match(/^(\d{1,4})$/);
+  if (single) return { from: Number(single[1]), to: Number(single[1]) };
+  const range = value.match(/^(\d{1,4})?\s*(?:-|–|to)\s*(\d{1,4})?$/i);
+  if (!range || (!range[1] && !range[2])) return null;
+  const from = range[1] ? Number(range[1]) : undefined;
+  const to = range[2] ? Number(range[2]) : undefined;
+  return from && to && from > to ? { from: to, to: from } : { from, to };
+}
 const EXPORT_PAGE_SIZE = 20;
 
 const bloodGroupOptions = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"].map(
@@ -263,7 +278,10 @@ export default function Students() {
   );
 
   const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+    const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [rollText, setRollText] = useState("");
+  const [rollFilter, setRollFilter] = useState<{ from?: number; to?: number }>({});
+  const rollInvalid = parseRollFilter(rollText) === null;
   const [reloadKey, setReloadKey] = useState(0);
   const [exporting, setExporting] = useState<"csv" | "xlsx" | null>(null);
   const reloadList = () => setReloadKey((key) => key + 1);
@@ -315,6 +333,16 @@ export default function Students() {
     [classSectionRelations, selectedClassId],
   );
 
+    /*
+   * After a save: the student to show. loadStudents asks the server for the
+   * page that holds it, jumps there, then scrolls to and highlights the row.
+   */
+  const focusRef = useRef<number | null>(null);
+  // Page we already loaded ourselves (so the page-change effect doesn't load it again).
+  const skipLoadForPage = useRef<number | null>(null);
+  const [highlightId, setHighlightId] = useState<number | null>(null);
+  const [scrollToId, setScrollToId] = useState<number | null>(null);
+
   const loadStudents = async (
     status: StudentStatusFilter,
     currentPage = page,
@@ -323,8 +351,10 @@ export default function Students() {
     sectionId = selectedSectionId ? Number(selectedSectionId) : undefined,
     keyword = debouncedSearch,
   ) => {
+        const focusId = focusRef.current;
     try {
-      setIsLoading(true);
+      // A refresh for a just-saved student stays in place (no skeleton).
+      if (!focusId) setIsLoading(true);
       const response = await getStudents(
         status,
         currentPage,
@@ -333,9 +363,33 @@ export default function Students() {
         sectionId,
         undefined,
         keyword,
+        rollFilter,
+        focusId,
       );
 
-      if (response && currentPage > response.totalPages) {
+      if (focusId && response) {
+        focusRef.current = null;
+        const filtering =
+          status !== "all" || Boolean(classId || sectionId || keyword || rollFilter.from || rollFilter.to);
+        if (response.focus_found === false && filtering) {
+          // Hidden by the tab or a filter: show everyone and try again
+          // (clearing them re-runs the load effect, which keeps the focus).
+          focusRef.current = focusId;
+          setSearch("");
+          setDebouncedSearch("");
+          setRollText("");
+          setRollFilter({});
+          setSelectedClassId("");
+          setSelectedSectionId("");
+          setStatusFilter("all");
+          return;
+        }
+        if (response.page !== currentPage) {
+          skipLoadForPage.current = response.page;
+          setPage(response.page);
+        }
+        if (response.focus_found) setScrollToId(focusId);
+      } else if (response && currentPage > response.totalPages) {
         setPage(Math.max(1, response.totalPages));
       }
     } catch (error) {
@@ -347,11 +401,27 @@ export default function Students() {
 
   // Search runs on the server (across every page), after the user pauses typing.
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), SEARCH_DEBOUNCE_MS);
+        const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [search]);
 
+  // Same pause for the roll box; an unfinished/invalid entry keeps the last good filter.
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const parsed = parseRollFilter(rollText);
+      if (!parsed) return;
+      setRollFilter((current) =>
+        current.from === parsed.from && current.to === parsed.to ? current : parsed,
+      );
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [rollText]);
+
+    useEffect(() => {
+    if (skipLoadForPage.current === page) {
+      skipLoadForPage.current = null;
+      return;
+    }
     void loadStudents(
       statusFilter,
       page,
@@ -361,7 +431,31 @@ export default function Students() {
       debouncedSearch,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter, page, itemsPerPage, selectedClassId, selectedSectionId, debouncedSearch, reloadKey]);
+    }, [statusFilter, page, itemsPerPage, selectedClassId, selectedSectionId, debouncedSearch, rollFilter, reloadKey]);
+
+    // Scroll to the saved student once its page has rendered, then highlight it briefly.
+  useEffect(() => {
+    if (scrollToId === null || isLoading) return;
+    const frame = requestAnimationFrame(() => {
+      document.querySelector(`[data-row-id="${scrollToId}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightId(scrollToId);
+      setScrollToId(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scrollToId, isLoading, students]);
+
+  useEffect(() => {
+    if (highlightId === null) return;
+    const timer = window.setTimeout(() => setHighlightId(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [highlightId]);
+
+  /** Reload, landing on the page that holds this student. */
+  const showSavedStudent = (id: unknown) => {
+    const studentId = Number(id);
+    if (Number.isInteger(studentId) && studentId > 0) focusRef.current = studentId;
+    reloadList();
+  };
 
   useEffect(() => {
     getClassSections("all");
@@ -548,6 +642,7 @@ export default function Students() {
         ...student,
         full_name: getFullName(student),
         class_label: getClassLabel(student),
+        roll_label: student.roll_no ? String(student.roll_no) : "—",
         avatar_url: getProfileImageUrl(
           typeof student.meta?.profile_image === "string" ? student.meta.profile_image : undefined,
         ),
@@ -586,9 +681,9 @@ export default function Students() {
     const payload = buildAddPayload(values);
     const result = await addStudentRecord(payload);
 
-    if (result) {
+        if (result) {
       setAddOpen(false);
-      reloadList();
+      showSavedStudent((result as { id?: number }).id);
     }
   } finally {
     setLoading(false);
@@ -615,9 +710,10 @@ const handleEdit = async (values: FormValues) => {
 
     const result = await updateStudentRecord(payload);
 
-    if (result) {
+        if (result) {
+      const savedId = editItem.id;
       setEditItem(null);
-      reloadList();
+      showSavedStudent(savedId);
     }
   } finally {
     setLoading(false);
@@ -686,7 +782,9 @@ const handleEdit = async (values: FormValues) => {
           limit: EXPORT_PAGE_SIZE,
           ...(selectedClassId ? { class_id: Number(selectedClassId) } : {}),
           ...(selectedSectionId ? { section_id: Number(selectedSectionId) } : {}),
-          ...(debouncedSearch ? { search: debouncedSearch } : {}),
+                    ...(debouncedSearch ? { search: debouncedSearch } : {}),
+          ...(rollFilter.from ? { roll_from: rollFilter.from } : {}),
+          ...(rollFilter.to ? { roll_to: rollFilter.to } : {}),
         },
       });
       const data = response.data?.data;
@@ -823,6 +921,10 @@ const handleEdit = async (values: FormValues) => {
           <div className="flex flex-wrap items-center gap-2">
             {user?.role === "admin" && (
               <>
+                <Link to="/admin/id-cards?type=student" className="inline-flex items-center gap-2 px-4 py-2 border border-border bg-background text-foreground text-sm font-medium rounded-lg hover:bg-muted transition-colors">
+                  <IdCard className="w-4 h-4" />
+                  ID Cards
+                </Link>
                 <button
                   onClick={() => void handleExportStudents("csv")}
                   disabled={exporting !== null}
@@ -925,6 +1027,42 @@ const handleEdit = async (values: FormValues) => {
                 </select>
               </label>
 
+                            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                <span>Roll</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={rollText}
+                  onChange={(e) => {
+                    setRollText(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="5 or 1-10"
+                  title={
+                    rollInvalid
+                      ? "Type one roll (5) or a range (1-10)"
+                      : "One roll (5), a range (1-10) or from a roll up (10-). Best with a class & section chosen."
+                  }
+                  aria-invalid={rollInvalid}
+                  className={`h-9 w-24 rounded-lg border bg-background px-2 text-sm text-foreground focus:outline-none focus:ring-2 ${
+                    rollInvalid ? "border-red-400 focus:ring-red-200" : "border-border focus:ring-primary/30"
+                  }`}
+                />
+                {rollText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRollText("");
+                      setPage(1);
+                    }}
+                    className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                    aria-label="Clear roll filter"
+                  >
+                    Clear
+                  </button>
+                )}
+              </label>
+
               <label className="flex items-center gap-2 text-sm text-muted-foreground">
                 <span>Rows</span>
                 <select
@@ -961,7 +1099,8 @@ const handleEdit = async (values: FormValues) => {
           {isLoading ? (
             <ListingSkeleton columns={columns.length} rows={itemsPerPage} />
           ) : (
-            <DataTable
+                        <DataTable
+              highlightId={highlightId}
               columns={columns}
               data={paginatedData as unknown as Record<string, unknown>[]}
               onView={handleViewClick}
@@ -970,7 +1109,13 @@ const handleEdit = async (values: FormValues) => {
               onRestore={statusFilter === "trash" ? handleRestoreClick : undefined}
               onPermanentDelete={statusFilter === "trash" ? handleDeleteClick : undefined}
               emptyMessage={
-                debouncedSearch
+                                rollFilter.from || rollFilter.to
+                  ? `No students with roll ${
+                      rollFilter.from === rollFilter.to
+                        ? rollFilter.from
+                        : `${rollFilter.from ?? 1} to ${rollFilter.to ?? "the last"}`
+                    }${debouncedSearch ? ` match "${debouncedSearch}"` : ""}.`
+                  : debouncedSearch
                   ? `No students match "${debouncedSearch}".`
                   : statusFilter === "trash"
                     ? "Trash is empty."
@@ -1217,9 +1362,14 @@ function StudentDetails({ student, onEdit }: { student: Student; onEdit?: () => 
           <h3 className="truncate text-lg font-semibold text-foreground">{fullName}</h3>
           <p className="text-muted-foreground">{student.student_code || "-"}</p>
           <div className="mt-2 flex flex-wrap gap-2">
-            <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+                        <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
               {getClassLabel(student)}
             </span>
+            {(student.roll_no ?? student.current_class?.roll_no) ? (
+              <span className="rounded-full bg-[#eef0fd] px-2.5 py-0.5 text-xs font-semibold text-[#1a1d70]">
+                Roll {student.roll_no ?? student.current_class?.roll_no}
+              </span>
+            ) : null}
             <span
               className={`rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${
                 isActive ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"
@@ -1230,15 +1380,24 @@ function StudentDetails({ student, onEdit }: { student: Student; onEdit?: () => 
           </div>
         </div>
 
-        {onEdit && (
-          <button
-            type="button"
-            onClick={onEdit}
-            className="self-start rounded-lg border border-border bg-background px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted sm:self-center"
+        <div className="flex gap-2 self-start sm:self-center">
+          <Link
+            to={`/admin/id-cards?type=student&ids=${student.id}`}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
           >
-            Edit
-          </button>
-        )}
+            <IdCard className="h-4 w-4" />
+            ID card
+          </Link>
+          {onEdit && (
+            <button
+              type="button"
+              onClick={onEdit}
+              className="rounded-lg border border-border bg-background px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              Edit
+            </button>
+          )}
+        </div>
       </div>
 
       <DetailSection title="Basic Information">

@@ -68,9 +68,26 @@ export default function StudentDashboard() {
             {fullName !== student.first_name && (
               <p className="mt-0.5 text-sm font-medium text-foreground/80">{fullName}</p>
             )}
-            <p className="mt-1 text-sm text-muted-foreground">
+                        <p className="mt-1 text-sm text-muted-foreground">
               Student Code: {student.student_code}
             </p>
+            {student.class_name && (
+              <div className="mt-2 flex flex-wrap gap-2 text-xs font-medium">
+                <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-primary">
+                  Class {student.class_name} · Section {student.section_name}
+                </span>
+                {student.roll_no ? (
+                  <span className="rounded-full bg-[#eef0fd] px-2.5 py-0.5 font-semibold text-[#1a1d70]">
+                    Roll {student.roll_no}
+                  </span>
+                ) : null}
+                {student.session_name && (
+                  <span className="rounded-full bg-muted px-2.5 py-0.5 text-muted-foreground">
+                    Session {student.session_name}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

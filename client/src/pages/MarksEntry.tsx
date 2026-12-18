@@ -54,6 +54,7 @@ type SheetHeader = {
 type SheetRow = {
   student_id: number;
   student_code: string | null;
+  roll_no: number | null;
   first_name: string | null;
   last_name: string | null;
   profile_image: string | null;
@@ -318,8 +319,12 @@ export default function MarksEntry() {
   const visibleRows = useMemo(() => {
     const keyword = studentSearch.trim().toLowerCase();
     const rows = sheet?.rows ?? [];
-    return keyword
-      ? rows.filter((r) => `${r.first_name ?? ""} ${r.last_name ?? ""} ${r.student_code ?? ""}`.toLowerCase().includes(keyword))
+        return keyword
+      ? rows.filter(
+          (r) =>
+            (/^\d+$/.test(keyword) && String(r.roll_no ?? "") === keyword) ||
+            `${r.first_name ?? ""} ${r.last_name ?? ""} ${r.student_code ?? ""}`.toLowerCase().includes(keyword),
+        )
       : rows;
   }, [sheet, studentSearch]);
 
@@ -523,7 +528,7 @@ export default function MarksEntry() {
                   type="search"
                   value={studentSearch}
                   onChange={(e) => setStudentSearch(e.target.value)}
-                  placeholder="Find student by name or code..."
+                  placeholder="Find student by name, code or roll..."
                   className="h-9 w-full rounded-lg bg-muted pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
                 />
               </div>
@@ -544,7 +549,7 @@ export default function MarksEntry() {
                 <table className="w-full text-left text-sm">
                   <thead className="bg-muted/50 text-xs uppercase tracking-wide text-muted-foreground">
                     <tr>
-                      <th className="w-10 px-4 py-2.5 font-medium">#</th>
+                      <th className="w-14 px-4 py-2.5 font-medium">Roll</th>
                       <th className="px-3 py-2.5 font-medium">Student</th>
                       <th className="px-3 py-2.5 text-center font-medium">Absent</th>
                       <th className="px-3 py-2.5 font-medium">Marks / {fullMark}</th>
@@ -553,7 +558,7 @@ export default function MarksEntry() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {visibleRows.map((r, index) => {
+                                        {visibleRows.map((r) => {
                       const d = drafts.get(r.student_id) ?? { mark: "", absent: false, remarks: "" };
                       const err = errors.get(r.student_id);
                       const changed = changedIds.includes(r.student_id);
@@ -564,7 +569,12 @@ export default function MarksEntry() {
                       const photo = getProfileImageUrl(r.profile_image);
                       return (
                         <tr key={r.student_id} className={changed ? "bg-amber-50/50" : d.absent ? "bg-muted/30" : ""}>
-                          <td className="px-4 py-2 text-xs text-muted-foreground">{index + 1}</td>
+                          <td
+                            className="px-4 py-2 text-sm font-semibold tabular-nums text-[#1a1d70]"
+                            title={r.roll_no ? `Roll ${r.roll_no}` : "No roll number"}
+                          >
+                            {r.roll_no ?? "—"}
+                          </td>
                           <td className="px-3 py-2">
                             <div className="flex items-center gap-2.5">
                               {photo ? (

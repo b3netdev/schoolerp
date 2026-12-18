@@ -67,9 +67,7 @@ function prepareNoticeForJson(noticeFor: NoticeForList): string {
 function prepareClassIdsJson(classIds: number[]): string {
   const uniqueClassIds = [...new Set(classIds)];
 
-  if (uniqueClassIds.length === 0) {
-    throw new Error("Select at least one class.");
-  }
+  // An empty list means the notice is for every class.
 
   const hasInvalidId = uniqueClassIds.some(
     (id) => !Number.isInteger(id) || id <= 0,
@@ -109,7 +107,7 @@ export class NoticeModel {
       const classIdScalarPosition = values.length;
 
       conditions.push(`(
-        (jsonb_typeof(n.class_id) = 'array' AND n.class_id @> $${classIdsArrayPosition}::jsonb)
+        (jsonb_typeof(n.class_id) = 'array' AND (n.class_id @> $${classIdsArrayPosition}::jsonb OR jsonb_array_length(n.class_id) = 0))
         OR
         (jsonb_typeof(n.class_id) = 'number' AND n.class_id = to_jsonb($${classIdScalarPosition}::INTEGER))
       )`);
@@ -143,7 +141,7 @@ export class NoticeModel {
         LEFT JOIN public.users u
           ON u.id = n.posted_by
         LEFT JOIN LATERAL (
-          SELECT ARRAY_AGG(c.class_name ORDER BY c.class_name) AS class_names
+          SELECT ARRAY_AGG(c.class_name ORDER BY c.display_order NULLS LAST, c.class_name) AS class_names
           FROM public.classes c
           WHERE c.id IN (
             SELECT value::INTEGER
@@ -193,7 +191,7 @@ export class NoticeModel {
         LEFT JOIN public.users u
           ON u.id = n.posted_by
         LEFT JOIN LATERAL (
-          SELECT ARRAY_AGG(c.class_name ORDER BY c.class_name) AS class_names
+          SELECT ARRAY_AGG(c.class_name ORDER BY c.display_order NULLS LAST, c.class_name) AS class_names
           FROM public.classes c
           WHERE c.id IN (
             SELECT value::INTEGER
@@ -374,6 +372,7 @@ export class NoticeModel {
         DELETE FROM public.${tableName}
         WHERE id = $1
           AND academic_year_id = $2
+          AND deleted_at IS NOT NULL
         RETURNING id
       `,
       [id, academicYearId],

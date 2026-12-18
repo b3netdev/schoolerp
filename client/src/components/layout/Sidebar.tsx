@@ -9,11 +9,13 @@ import {
   ClipboardList,
   GitBranch,
   GraduationCap,
+  IdCard,
   Layers,
   LayoutDashboard,
   LibraryBig,
   Megaphone,
   PenLine,
+  Rows3,
   School,
   Settings,
   Tags,
@@ -59,6 +61,7 @@ const navGroups: NavGroup[] = [
     items: [
       { path: "students", icon: GraduationCap, label: "Students", roles: ["admin"] },
       { path: "teachers", icon: Users, label: "Teachers", roles: ["admin"] },
+      { path: "id-cards", icon: IdCard, label: "ID Cards", roles: ["admin"] },
     ],
   },
   {
@@ -66,6 +69,7 @@ const navGroups: NavGroup[] = [
     items: [
       { path: "academic-sessions", icon: CalendarRange, label: "Academic Session", roles: ["admin"] },
       { path: "classes", icon: Layers, label: "Classes", roles: ["admin"] },
+      { path: "section", icon: Rows3, label: "Sections", roles: ["admin"] },
       { path: "subjects", icon: LibraryBig, label: "Subjects", roles: ["admin", "teacher", "student"] },
       { path: "subject-types", icon: Tags, label: "Subject Types", roles: ["admin"] },
       { path: "streams", icon: GitBranch, label: "Streams", roles: ["admin"] },

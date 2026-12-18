@@ -591,8 +591,8 @@ export class ClassModel {
           }
 
           const newSection = await query<{ id: number }>(`
-            INSERT INTO section (name, stream_id, description, status)
-            VALUES ($1, $2, $3, 'active')
+            INSERT INTO section (name, stream_id, description, status, display_order)
+            VALUES ($1, $2, $3, 'active', (SELECT COALESCE(MAX(display_order), 0) + 1 FROM section))
             RETURNING id
           `, [
             sectionData.name.trim(),

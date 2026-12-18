@@ -1,0 +1,249 @@
+/* ID cards. Sizes in mm so printing gives true card size (CR80, 54 × 85.6 mm, portrait). */
+
+.idc-card {
+  --idc: #1a1d70;
+  --idc-soft: #eef0fd;
+  position: relative;
+  box-sizing: border-box;
+  width: 54mm;
+  height: 85.6mm;
+  overflow: hidden;
+  border-radius: 3mm;
+  background: #fff;
+  color: #111827;
+  font-family: var(--app-font-sans, "Inter", system-ui, sans-serif);
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.12), 0 0 0 0.2mm rgb(0 0 0 / 0.08);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+  break-inside: avoid;
+}
+
+.idc-guides .idc-card {
+  box-shadow: none;
+  outline: 0.2mm dashed #9ca3af;
+  outline-offset: 0.6mm;
+}
+
+/* Header */
+.idc-head {
+  background: var(--idc);
+  color: #fff;
+  padding: 2.4mm 2.4mm 6.5mm;
+  display: flex;
+  align-items: center;
+  gap: 1.8mm;
+  clip-path: polygon(0 0, 100% 0, 100% 78%, 50% 100%, 0 78%);
+}
+.idc-logo {
+  width: 9mm;
+  height: 9mm;
+  flex: none;
+  border-radius: 50%;
+  background: #fff;
+  object-fit: contain;
+  padding: 0.6mm;
+  box-sizing: border-box;
+}
+.idc-school {
+  min-width: 0;
+  line-height: 1.15;
+}
+.idc-school-name {
+  font-size: 7.2pt;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.idc-school-line {
+  margin-top: 0.5mm;
+  font-size: 4.6pt;
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Photo */
+.idc-photo {
+  width: 20mm;
+  height: 24mm;
+  margin: -4.5mm auto 0;
+  border-radius: 2mm;
+  border: 0.7mm solid #fff;
+  outline: 0.35mm solid var(--idc);
+  background: var(--idc-soft);
+  object-fit: cover;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--idc);
+  font-weight: 800;
+  font-size: 13pt;
+  box-sizing: border-box;
+}
+
+.idc-name {
+  margin: 1.6mm 2mm 0;
+  text-align: center;
+  font-size: 8.6pt;
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--idc);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.idc-role {
+  margin: 0.9mm auto 0;
+  padding: 0.35mm 2mm;
+  border-radius: 5mm;
+  background: var(--idc);
+  color: #fff;
+  font-size: 4.8pt;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* Details */
+.idc-rows {
+  margin: 1.6mm 3mm 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 1.5mm;
+  row-gap: 0.45mm;
+  font-size: 5.6pt;
+  line-height: 1.25;
+}
+.idc-rows dt {
+  color: #6b7280;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.idc-rows dd {
+  margin: 0;
+  font-weight: 700;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Footer */
+.idc-foot {
+  margin-top: auto;
+  padding: 0 3mm 1.4mm;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 2mm;
+  font-size: 4.8pt;
+  color: #4b5563;
+}
+.idc-valid strong {
+  display: block;
+  color: #111827;
+  font-size: 5.4pt;
+}
+.idc-sign {
+  text-align: center;
+  min-width: 15mm;
+}
+.idc-sign-line {
+  border-top: 0.25mm solid #374151;
+  padding-top: 0.4mm;
+  font-weight: 700;
+  color: #111827;
+}
+.idc-strip {
+  height: 2mm;
+  background: var(--idc);
+}
+
+/* Back */
+.idc-back {
+  padding: 3mm;
+  gap: 2mm;
+  justify-content: flex-start;
+}
+.idc-back-title {
+  font-size: 5.2pt;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--idc);
+  border-bottom: 0.3mm solid var(--idc);
+  padding-bottom: 0.6mm;
+}
+.idc-back p {
+  margin: 0;
+  font-size: 5.6pt;
+  line-height: 1.35;
+}
+.idc-back .idc-muted {
+  color: #6b7280;
+}
+.idc-back-return {
+  margin-top: auto;
+  border-radius: 1.6mm;
+  background: var(--idc-soft);
+  padding: 2mm;
+  text-align: center;
+}
+.idc-back-return strong {
+  display: block;
+  font-size: 6.6pt;
+  color: var(--idc);
+  text-transform: uppercase;
+}
+
+/* Print sheet: A4, 3 × 3 cards */
+.idc-print-root {
+  display: none;
+}
+.idc-sheet {
+  width: 210mm;
+  height: 297mm;
+  box-sizing: border-box;
+  padding: 10mm 0;
+  display: grid;
+  grid-template-columns: repeat(3, 54mm);
+  grid-auto-rows: 85.6mm;
+  justify-content: center;
+  align-content: start;
+  column-gap: 6mm;
+  row-gap: 5mm;
+  break-after: page;
+}
+.idc-sheet:last-child {
+  break-after: auto;
+}
+.idc-blank {
+  visibility: hidden;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+  html,
+  body {
+    background: #fff !important;
+  }
+  body.idc-printing > *:not(.idc-print-root) {
+    display: none !important;
+  }
+  body.idc-printing .idc-print-root {
+    display: block;
+  }
+}

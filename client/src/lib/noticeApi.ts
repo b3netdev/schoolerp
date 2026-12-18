@@ -10,6 +10,7 @@ export type Notice = {
   class_ids: number[];
   class_names?: string[];
   posted_by_name?: string | null;
+  /** Empty means every class. */
   created_at: string;
   updated_at: string;
   deleted_at?: string | null;
@@ -38,4 +39,10 @@ export const noticeApi = {
 
   remove: (id: number) =>
     api.delete(`/notice/delete-notice/${id}`),
+
+  restore: (id: number) =>
+    api.patch(`/notice/restore-notice/${id}`),
+
+  hardDelete: (id: number) =>
+    api.delete(`/notice/hard-delete-notice/${id}`),
 };

@@ -116,7 +116,8 @@ export default function ClassSectionRelation() {
   }, [statusFilter]);
 
   useEffect(() => {
-    getTeachers("active");
+    // Pick lists need every active teacher, not just the first page.
+    getTeachers("active", 1, 100);
     getSection();
     getClasses();
   }, []);

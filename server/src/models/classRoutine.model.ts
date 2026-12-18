@@ -24,6 +24,18 @@ export interface ClassRoutineDetails extends ClassRoutine {
   section_name: string;
   subject_name: string;
   teacher_name: string | null;
+  teacher_active: boolean;
+  teacher_code: string | null;
+}
+
+export interface RoutineClash {
+  id: number;
+  class_name: string;
+  section_name: string;
+  subject_name: string;
+  teacher_name: string | null;
+  start_time: string;
+  end_time: string;
 }
 
 export interface CreateClassRoutinePayload {
@@ -67,13 +79,15 @@ const selectRoutineFields = `
   cr.subject_id,
   cr.teacher_id,
   cr.day_of_week,
-  cr.start_time,
-  cr.end_time,
+  to_char(cr.start_time, 'HH24:MI') AS start_time,
+  to_char(cr.end_time, 'HH24:MI') AS end_time,
   cr.room_number,
   cr.remarks,
   cr.created_at,
   cr.updated_at,
   cr.deleted_at,
+  (teacher.id IS NOT NULL AND teacher.deleted_at IS NULL AND teacher.status = 'active') AS teacher_active,
+  teacher.employee_code AS teacher_code,
   c.class_name,
   sec.name AS section_name,
   sub.name AS subject_name,
@@ -186,6 +200,116 @@ export class ClassRoutineModel {
     );
 
     return Boolean(result.rows[0]);
+  }
+
+  /** The subject must belong to this class-section in this session and not be in the trash. */
+  static async isSubjectInClassSection(
+    subjectId: number,
+    classId: number,
+    sectionId: number,
+    academicYearId: number,
+  ): Promise<boolean> {
+    const result = await query<{ id: number }>(
+      `
+        SELECT s.id
+        FROM subjects s
+        INNER JOIN class_section_relation csr ON csr.id = s.class_section_id
+        WHERE s.id = $1
+          AND s.deleted_at IS NULL
+          AND csr.class_id = $2
+          AND csr.section_id = $3
+          AND csr.academic_year_id = $4
+          AND csr.deleted_at IS NULL
+        LIMIT 1
+      `,
+      [subjectId, classId, sectionId, academicYearId],
+    );
+    return Boolean(result.rows[0]);
+  }
+
+  /** Active teachers for the period form (id, name, code), sorted by name. */
+  static async activeTeachers(): Promise<Array<{ id: number; name: string; employee_code: string | null }>> {
+    const result = await query<{ id: number; name: string; employee_code: string | null }>(
+      `
+        SELECT id, CONCAT_WS(' ', first_name, last_name) AS name, employee_code
+        FROM teachers
+        WHERE deleted_at IS NULL AND status = 'active'
+        ORDER BY first_name, last_name, id
+      `,
+    );
+    return result.rows;
+  }
+
+  static async findTeacher(
+    teacherId: number,
+  ): Promise<{ id: number; name: string; active: boolean } | null> {
+    const result = await query<{ id: number; name: string; active: boolean }>(
+      `
+        SELECT id,
+          CONCAT_WS(' ', first_name, last_name) AS name,
+          (deleted_at IS NULL AND status = 'active') AS active
+        FROM teachers
+        WHERE id = $1
+        LIMIT 1
+      `,
+      [teacherId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  /** Another live period that overlaps in time, for this class-section or this teacher. */
+  static async findClash(
+    by: "class" | "teacher",
+    params: {
+      academicYearId: number;
+      classId: number;
+      sectionId: number;
+      teacherId?: number | null;
+      dayOfWeek: number;
+      startTime: string;
+      endTime: string;
+      excludeId?: number;
+    },
+  ): Promise<RoutineClash | null> {
+    if (by === "teacher" && !params.teacherId) return null;
+    const who =
+      by === "class"
+        ? "cr.class_id = $6 AND cr.section_id = $7"
+        : "cr.teacher_id = $6";
+    const values: Array<number | string | null> = [
+      params.academicYearId,
+      params.dayOfWeek,
+      params.startTime,
+      params.endTime,
+      params.excludeId ?? null,
+    ];
+    if (by === "class") values.push(params.classId, params.sectionId);
+    else values.push(params.teacherId ?? null);
+
+    const result = await query<RoutineClash>(
+      `
+        SELECT cr.id, c.class_name, sec.name AS section_name, sub.name AS subject_name,
+          NULLIF(CONCAT_WS(' ', t.first_name, t.last_name), '') AS teacher_name,
+          to_char(cr.start_time, 'HH24:MI') AS start_time,
+          to_char(cr.end_time, 'HH24:MI') AS end_time
+        FROM ${tableName} cr
+        INNER JOIN classes c ON c.id = cr.class_id
+        INNER JOIN section sec ON sec.id = cr.section_id
+        INNER JOIN subjects sub ON sub.id = cr.subject_id
+        LEFT JOIN teachers t ON t.id = cr.teacher_id
+        WHERE cr.academic_year_id = $1
+          AND cr.day_of_week = $2
+          AND cr.start_time < $4::time
+          AND cr.end_time > $3::time
+          AND cr.deleted_at IS NULL
+          AND ($5::int IS NULL OR cr.id <> $5)
+          AND ${who}
+        ORDER BY cr.start_time
+        LIMIT 1
+      `,
+      values,
+    );
+    return result.rows[0] ?? null;
   }
 
   static async create(
@@ -357,8 +481,8 @@ export class ClassRoutineModel {
         cr.teacher_id,
 
         cr.day_of_week,
-        cr.start_time,
-        cr.end_time,
+        to_char(cr.start_time, 'HH24:MI') AS start_time,
+        to_char(cr.end_time, 'HH24:MI') AS end_time,
         cr.room_number,
         cr.remarks,
 
@@ -399,6 +523,7 @@ export class ClassRoutineModel {
         DELETE FROM ${tableName}
         WHERE id = $1
           AND academic_year_id = $2
+          AND deleted_at IS NOT NULL
       `,
       [id, academicYearId],
     );

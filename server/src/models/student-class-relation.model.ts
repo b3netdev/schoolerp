@@ -1,4 +1,7 @@
 import { db } from "../db/query-builder.js";
+import { query } from "../db/query.js";
+import pool from "../config/database.js";
+import { getRollNumberMode } from "../utils/appSettings.js";
 import { ClassSectionRelationModel } from "./class-section-relation.model.js";
 
 export interface StudentClassRelation {
@@ -6,7 +9,10 @@ export interface StudentClassRelation {
 
   student_id: number;
   student_name: string;
-  student_code: string;
+    student_code: string;
+
+  /** Roll number within the class-section for this session. */
+  roll_no: number | null;
 
   class_section_id: number;
   class_id: number;
@@ -29,12 +35,18 @@ export interface StudentClassRelation {
 export interface StudentClassRelationPayload {
   student_id: number;
   /** References an existing class_section_relation row (class + section + teacher for a year). */
-  class_section_id: number;
+    class_section_id: number;
+  /** Omit to give the next free roll in the section. */
+  roll_no?: number | null;
 }
 
 export interface StudentClassRelationUpdatePayload {
   class_section_id?: number;
+  /** Omit to keep the roll (or get the next free one when moving section). */
+  roll_no?: number | null;
 }
+
+export const MAX_ROLL_NO = 9999;
 
 export type StudentClassRelationStatusFilter = "all" | "trash";
 
@@ -57,9 +69,18 @@ export class InvalidStudentClassReferenceError extends Error {
     super(
       "Student not found, or the class/section does not exist for the current academic year.",
     );
-    this.name = "InvalidStudentClassReferenceError";
+        this.name = "InvalidStudentClassReferenceError";
   }
 }
+
+/** Another active student in the same class-section already has this roll. */
+export class RollNumberTakenError extends Error {
+  constructor(roll: number, studentName: string) {
+    super(`Roll ${roll} is already given to ${studentName} in this section. Pick another number.`);
+    this.name = "RollNumberTakenError";
+  }
+}
+
 
 const tableName = "student_class_relation";
 const alias = "scr";
@@ -91,7 +112,8 @@ type JoinedRow = {
   student_id: number;
   student_first_name: string;
   student_last_name: string | null;
-  student_code: string;
+    student_code: string;
+  roll_no: number | null;
   class_section_id: number;
   class_id: number;
   class_name: string;
@@ -115,7 +137,8 @@ const toStudentClassRelation = (
   student_name: `${row.student_first_name} ${
     row.student_last_name ?? ""
   }`.trim(),
-  student_code: row.student_code,
+    student_code: row.student_code,
+  roll_no: row.roll_no ?? null,
   class_section_id: row.class_section_id,
   class_id: row.class_id,
   class_name: row.class_name,
@@ -143,7 +166,8 @@ const joinedQuery = () =>
     .table<JoinedRow>(tableName, alias)
     .select(
       `${alias}.id`,
-      `${alias}.student_id`,
+            `${alias}.student_id`,
+      `${alias}.roll_no`,
       `${alias}.class_section_id`,
       `${alias}.academic_year_id`,
       `${alias}.created_at`,
@@ -182,14 +206,19 @@ export class StudentClassRelationModel {
   static async findByStatus(
     statusFilter: StudentClassRelationStatusFilter = "all",
   ): Promise<StudentClassRelation[]> {
-    let query = joinedQuery();
+        let builder = joinedQuery();
 
-    query =
+    builder =
       statusFilter === "trash"
-        ? query.whereNotNull(`${alias}.deleted_at`)
-        : query.whereNull(`${alias}.deleted_at`);
+        ? builder.whereNotNull(`${alias}.deleted_at`)
+        : builder.whereNull(`${alias}.deleted_at`);
 
-    const rows = await query.orderBy(`${alias}.id`, "DESC").get();
+    const rows = await builder.orderBy(`${alias}.id`, "DESC").get();
+    rows.sort(
+      (a, b) =>
+        a.class_section_id - b.class_section_id ||
+        (a.roll_no ?? Number.MAX_SAFE_INTEGER) - (b.roll_no ?? Number.MAX_SAFE_INTEGER),
+    );
 
     return rows.map(toStudentClassRelation);
   }
@@ -244,10 +273,85 @@ export class StudentClassRelationModel {
     }
   }
 
+    /** Highest roll in the section + 1 (active enrolments only). */
+  static async nextRollNo(classSectionId: number): Promise<number> {
+    const { rows } = await query<{ next: number }>(
+      `SELECT COALESCE(MAX(roll_no), 0) + 1 AS next
+         FROM student_class_relation
+        WHERE class_section_id = $1 AND deleted_at IS NULL`,
+      [classSectionId],
+    );
+    return Math.min(Number(rows[0]?.next ?? 1), MAX_ROLL_NO);
+  }
+
+  /** Throws RollNumberTakenError when another active enrolment holds the roll. */
+  private static async assertRollFree(
+    classSectionId: number,
+    roll: number,
+    excludeId?: number,
+  ): Promise<void> {
+    const { rows } = await query<{ name: string }>(
+      `SELECT TRIM(s.first_name || ' ' || COALESCE(s.last_name, '')) AS name
+         FROM student_class_relation r
+         JOIN students s ON s.id = r.student_id
+        WHERE r.class_section_id = $1 AND r.roll_no = $2 AND r.deleted_at IS NULL
+          AND ($3::int IS NULL OR r.id <> $3)
+        LIMIT 1`,
+      [classSectionId, roll, excludeId ?? null],
+    );
+    if (rows[0]) throw new RollNumberTakenError(roll, rows[0].name);
+  }
+
+  /**
+   * Renumbers a section's active students 1, 2, 3… A–Z by name.
+   * Returns how many students were numbered.
+   */
+  static async renumberSection(classSectionId: number): Promise<number> {
+    await this.assertClassSectionBelongsToCurrentYear(classSectionId);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Clear first so the unique index doesn't trip while numbers move around.
+      await client.query(
+        `UPDATE student_class_relation SET roll_no = NULL
+          WHERE class_section_id = $1 AND deleted_at IS NULL`,
+        [classSectionId],
+      );
+      const result = await client.query(
+        `UPDATE student_class_relation r
+            SET roll_no = n.roll, updated_at = CURRENT_TIMESTAMP
+           FROM (
+             SELECT r2.id,
+                    ROW_NUMBER() OVER (
+                      ORDER BY lower(s.first_name), lower(COALESCE(s.last_name, '')), s.student_code, r2.id
+                    ) AS roll
+               FROM student_class_relation r2
+               JOIN students s ON s.id = r2.student_id
+              WHERE r2.class_section_id = $1 AND r2.deleted_at IS NULL
+           ) n
+          WHERE r.id = n.id`,
+        [classSectionId],
+      );
+      await client.query("COMMIT");
+      return result.rowCount ?? 0;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   static async create(
     data: StudentClassRelationPayload,
   ): Promise<StudentClassRelation> {
     await this.assertClassSectionBelongsToCurrentYear(data.class_section_id);
+
+        // Settings → Students → Roll number: "manual" leaves it empty for the admin to type.
+    const roll =
+      data.roll_no ??
+      ((await getRollNumberMode()) === "auto" ? await this.nextRollNo(data.class_section_id) : null);
+    if (roll !== null) await this.assertRollFree(data.class_section_id, roll);
 
     try {
       const inserted = await db
@@ -255,6 +359,7 @@ export class StudentClassRelationModel {
         .insert({
           student_id: data.student_id,
           class_section_id: data.class_section_id,
+          roll_no: roll,
         });
 
       const created = await this.findById(inserted.id);
@@ -273,18 +378,35 @@ export class StudentClassRelationModel {
     id: number,
     data: StudentClassRelationUpdatePayload,
   ): Promise<StudentClassRelation | null> {
-    if (data.class_section_id !== undefined) {
-      await this.assertClassSectionBelongsToCurrentYear(
-        data.class_section_id,
-      );
+        const current = await this.findById(id);
+    if (!current) {
+      return null;
     }
+
+    const targetSection = data.class_section_id ?? current.class_section_id;
+    if (targetSection !== current.class_section_id) {
+      await this.assertClassSectionBelongsToCurrentYear(targetSection);
+    }
+
+        let roll: number | null;
+    const moving = targetSection !== current.class_section_id;
+    if (data.roll_no !== undefined && data.roll_no !== null) {
+      roll = data.roll_no;
+    } else if (moving || current.roll_no === null) {
+      // Moving to another section (or never numbered): next free roll there,
+      // or none when rolls are typed by hand (Settings → Students).
+      roll = (await getRollNumberMode()) === "auto" ? await this.nextRollNo(targetSection) : null;
+    } else {
+      roll = current.roll_no;
+    }
+    if (roll !== null) await this.assertRollFree(targetSection, roll, id);
 
     try {
       const updated = await db
         .table<{ id: number }>(tableName)
         .where("id", "=", id)
         .whereNull("deleted_at")
-        .update({ class_section_id: data.class_section_id });
+        .update({ class_section_id: targetSection, roll_no: roll });
 
       if (!updated[0]) {
         return null;
@@ -316,12 +438,37 @@ export class StudentClassRelationModel {
   static async restore(
     id: number,
   ): Promise<StudentClassRelation | null> {
+        // Its old roll may have been given to someone else meanwhile: drop it
+    // before restoring (the unique index would refuse), then give the next one.
+    const { rows: trashed } = await query<{ class_section_id: number; roll_no: number | null }>(
+      `SELECT class_section_id, roll_no FROM student_class_relation
+        WHERE id = $1 AND deleted_at IS NOT NULL`,
+      [id],
+    );
+    const old = trashed[0];
+    if (old?.roll_no != null) {
+      try {
+        await this.assertRollFree(old.class_section_id, old.roll_no, id);
+      } catch (error) {
+        if (!(error instanceof RollNumberTakenError)) throw error;
+        await query(`UPDATE student_class_relation SET roll_no = NULL WHERE id = $1`, [id]);
+        old.roll_no = null;
+      }
+    }
+
     try {
       const restored = await db
         .table<{ id: number }>(tableName)
         .where("id", "=", id)
         .whereNotNull("deleted_at")
         .restore();
+
+            if (restored[0] && old && old.roll_no == null && (await getRollNumberMode()) === "auto") {
+        await query(`UPDATE student_class_relation SET roll_no = $2 WHERE id = $1`, [
+          id,
+          await this.nextRollNo(old.class_section_id),
+        ]);
+      }
 
       if (!restored[0]) {
         return null;

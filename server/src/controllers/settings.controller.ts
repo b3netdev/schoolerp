@@ -5,8 +5,51 @@ import { AppError } from "../utils/AppError.js";
 import path from "path";
 import fs from "fs/promises";
 import { LOGO_PUBLIC_PREFIX, LOGO_UPLOAD_DIR } from "../middlewares/logoUpload.middleware.js";
+import { SETTINGS_SCHEMA } from "../config/settingsSchema.js";
+import { FAVICON_PUBLIC_PREFIX, deleteStoredFavicon } from "../middlewares/faviconUpload.middleware.js";
+import { HOME_BACKGROUND_PUBLIC_PREFIX, deleteStoredHomeBackground } from "../middlewares/homeBackgroundUpload.middleware.js";
 
 const SCHOOL_LOGO_KEY = "school_logo";
+const SCHOOL_FAVICON_KEY = "school_favicon";
+const HOME_BACKGROUND_KEY = "home_background";
+/** Images changed only through their own upload routes, never through update-settings. */
+const IMAGE_KEYS: Record<string, string> = {
+  [SCHOOL_LOGO_KEY]: "The school logo is changed with the Upload logo button.",
+  [SCHOOL_FAVICON_KEY]: "The favicon is changed with the Upload favicon button.",
+  [HOME_BACKGROUND_KEY]: "The home page background is changed with its Upload button.",
+};
+/** Settings anyone may read (shown before sign-in). */
+const BRANDING_KEYS = ["school_name", "school_short_name", SCHOOL_LOGO_KEY, SCHOOL_FAVICON_KEY, HOME_BACKGROUND_KEY];
+
+/** Upload and remove handlers for a setting that holds one uploaded image. */
+const imageSetting = (
+  key: string,
+  name: string,
+  publicPrefix: string,
+  deleteStored: (value?: string | null) => Promise<void>,
+) => {
+  const save = (value: string) =>
+    SettingsModel.update({ key, name, setting_group: "general", type: "image", value });
+
+  return {
+    upload: catchAsync(async (req: Request, res: Response, next: NextFunction) => {
+      if (!req.file) {
+        return next(new AppError(`Please choose an image for the ${name.toLowerCase()}.`, 400));
+      }
+      const previous = await SettingsModel.findByKey(key);
+      const value = `${publicPrefix}${req.file.filename}`;
+      const [setting] = await save(value);
+      if (previous?.value && previous.value !== value) await deleteStored(previous.value);
+      res.status(200).json({ success: true, message: `${name} updated.`, data: setting });
+    }),
+    remove: catchAsync(async (_req: Request, res: Response) => {
+      const previous = await SettingsModel.findByKey(key);
+      const [setting] = await save("");
+      await deleteStored(previous?.value);
+      res.status(200).json({ success: true, message: `${name} removed. The default is used again.`, data: setting });
+    }),
+  };
+};
 
 /** Remove a previously uploaded logo file. Only touches files inside the logos folder. */
 const deleteLogoFile = async (value?: string | null): Promise<void> => {
@@ -22,6 +65,14 @@ const deleteLogoFile = async (value?: string | null): Promise<void> => {
 };
 
 
+
+const faviconHandlers = imageSetting(SCHOOL_FAVICON_KEY, "Favicon", FAVICON_PUBLIC_PREFIX, deleteStoredFavicon);
+const homeBackgroundHandlers = imageSetting(
+  HOME_BACKGROUND_KEY,
+  "Home page background",
+  HOME_BACKGROUND_PUBLIC_PREFIX,
+  deleteStoredHomeBackground,
+);
 
 export class SettingsController {
 
@@ -89,16 +140,61 @@ export class SettingsController {
   }
   );
 
-  // Update setting
+    // Update settings: only known keys, each value checked and cleaned.
   static update = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
+      const items: unknown[] = Array.isArray(req.body) ? req.body : [req.body];
+      if (!items.length) return next(new AppError("Nothing to save.", 400));
+      if (items.length > 100) return next(new AppError("Too many settings in one save.", 400));
 
-      const updatedSetting = await SettingsModel.update(req.body);
+      const cleaned: { key: string; name: string; setting_group: string; type: string; value: string }[] = [];
+      const problems: string[] = [];
+
+      for (const raw of items) {
+        const item = (raw ?? {}) as Record<string, unknown>;
+        const key = String(item.key ?? "").trim();
+        if (Object.prototype.hasOwnProperty.call(IMAGE_KEYS, key)) {
+          problems.push(IMAGE_KEYS[key]);
+          continue;
+        }
+        const definition = SETTINGS_SCHEMA[key];
+        if (!definition) {
+          problems.push(`"${key || "(no key)"}" is not a setting that can be changed.`);
+          continue;
+        }
+        try {
+          cleaned.push({
+            key,
+            name: definition.name,
+            setting_group: definition.group,
+            type: definition.type,
+            value: definition.clean(String(item.value ?? "")),
+          });
+        } catch (error) {
+          problems.push((error as Error).message);
+        }
+      }
+
+      if (problems.length) {
+        return next(new AppError(problems.length === 1 ? problems[0] : `Please fix: ${problems.join(" ")}`, 400));
+      }
+
+      // Cross-field rule: a manual code needs no prefix, an automatic one does.
+      const after = async (key: string) =>
+        cleaned.find((c) => c.key === key)?.value ?? String((await SettingsModel.findByKey(key))?.value ?? "");
+      for (const kind of ["employee", "student"] as const) {
+        const touched = cleaned.some((c) => c.key.startsWith(`${kind}_code_`));
+        if (touched && (await after(`${kind}_code_generated_by`)) === "auto" && !(await after(`${kind}_code_prefix`))) {
+          return next(new AppError(`${kind === "employee" ? "Employee" : "Student"} code prefix is required when codes are generated automatically.`, 400));
+        }
+      }
+
+      const updatedSettings = await SettingsModel.update(cleaned);
 
       res.status(200).json({
         success: true,
-        message: "Setting updated successfully.",
-        data: updatedSetting,
+        message: cleaned.length === 1 ? `${cleaned[0].name} saved.` : `${cleaned.length} settings saved.`,
+        data: updatedSettings,
       });
     }
   );
@@ -132,6 +228,21 @@ export class SettingsController {
       });
     }
   );
+
+  // Public branding: name, logo, favicon
+  static branding = catchAsync(async (_req: Request, res: Response) => {
+    const data: Record<string, string> = {};
+    for (const key of BRANDING_KEYS) {
+      data[key] = String((await SettingsModel.findByKey(key))?.value ?? "");
+    }
+    res.status(200).json({ success: true, data });
+  });
+
+  // Favicon (multipart field "favicon") and home page background (field "background")
+  static uploadFavicon = faviconHandlers.upload;
+  static removeFavicon = faviconHandlers.remove;
+  static uploadHomeBackground = homeBackgroundHandlers.upload;
+  static removeHomeBackground = homeBackgroundHandlers.remove;
 
   // Remove the school logo
   static removeLogo = catchAsync(

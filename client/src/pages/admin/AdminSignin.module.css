@@ -127,6 +127,23 @@
     letter-spacing: -0.02em;
 }
 
+/* School logo and name (from Settings) */
+.schoolLogo {
+    width: 64px;
+    height: 64px;
+    object-fit: contain;
+    padding: 6px;
+    border-radius: 16px;
+    background: #fff;
+    box-shadow: 0 8px 24px -10px hsl(221 83% 20% / 0.6);
+}
+
+.schoolName {
+    display: inline-block;
+    min-height: 1.18em;
+    color: hsl(221 83% 78%);
+}
+
 /* Accent word coloring via a wrapping span if desired — works fine as-is */
 .leftContent p {
     margin: 0;

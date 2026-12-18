@@ -6,8 +6,12 @@ export interface StudentAuthUser {
   first_name: string;
   last_name?: string | null;
   email?: string | null;
-  phone?: string | null;
+    phone?: string | null;
   profile_image?: string | null;
+  class_name?: string | null;
+  section_name?: string | null;
+  roll_no?: number | null;
+  session_name?: string | null;
 }
 
 interface StudentAuthState {

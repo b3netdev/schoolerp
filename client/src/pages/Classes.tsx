@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  BookOpen,
+    BookOpen,
   Check,
+  ChevronDown,
+
   Eye,
   GraduationCap,
   Layers,
@@ -896,58 +898,32 @@ function ClassFormModal({
             <span className="text-sm font-medium text-foreground">Sections this session</span>
             <span className="text-xs text-muted-foreground">{selectedCount} selected</span>
           </div>
-          <p className="mb-3 text-xs text-muted-foreground">
-            Click to add or remove a section. Stream sections (Science, Commerce…) are for classes 11–12. Sections that already have students or subjects are locked.
+          <p className="mb-2 text-xs text-muted-foreground">
+            Open the list and tick the sections for this class. Stream sections (Science, Commerce…) are for classes 11–12. Sections that
+            already have students or subjects are locked.
           </p>
 
-          <div className="flex flex-wrap gap-2">
-            {choices.map((c) => {
-              const selected = selectedIds.has(c.id);
-              const existing = existingById.get(c.id);
-              const locked = Boolean(existing && sectionInUse(existing));
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => toggle(c.id)}
-                  title={
-                    locked
-                      ? `${plural(existing!.student_count, "student")}, ${plural(existing!.subject_count, "subject")}`
-                      : selected
-                        ? "Click to remove"
-                        : "Click to add"
-                  }
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors ${
-                    selected
-                      ? "border-[#1a1d70] bg-[#1a1d70] text-white"
-                      : "border-border bg-background text-foreground hover:border-[#4a4ebd] hover:text-[#1a1d70]"
-                  }`}
-                >
-                  {selected ? locked ? <Lock className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-                  {c.name}
-                  {c.stream && c.stream.toLowerCase() !== c.name.toLowerCase() && (
-                    <span className={selected ? "text-white/80" : "text-violet-700"}>({c.stream})</span>
-                  )}
-                  {c.stream && <GraduationCap className={`h-3.5 w-3.5 ${selected ? "text-white/80" : "text-violet-600"}`} aria-label={`Stream: ${c.stream}`} />}
-                  {existing && <span className={selected ? "text-white/70" : "text-muted-foreground"}>· {existing.student_count}</span>}
-                </button>
-              );
-            })}
-
-            {newSections.map((n) => (
-              <span
-                key={n.name}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[#1a1d70] bg-[#eef0fd] px-3 py-1.5 text-sm font-medium text-[#1a1d70]"
-              >
-                {n.name}
-                {n.stream_id && <span className="text-violet-700">({streamName.get(n.stream_id) ?? "Stream"})</span>}
-                <span className="text-xs">(new)</span>
-                <button type="button" onClick={() => setNewSections((prev) => prev.filter((x) => x.name !== n.name))} aria-label={`Remove ${n.name}`}>
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </span>
-            ))}
-          </div>
+          <SectionMultiSelect
+            choices={choices}
+            selectedIds={selectedIds}
+            existingById={existingById}
+            onToggle={toggle}
+            onSetMany={(ids, on) =>
+              setSelectedIds((prev) => {
+                const next = new Set(prev);
+                for (const id of ids) {
+                  const existing = existingById.get(id);
+                  if (!on && existing && sectionInUse(existing)) continue; // locked stays
+                  if (on) next.add(id);
+                  else next.delete(id);
+                }
+                return next;
+              })
+            }
+            newSections={newSections}
+            streamName={streamName}
+            onRemoveNew={(name) => setNewSections((prev) => prev.filter((x) => x.name !== name))}
+          />
 
           <div className="mt-3 flex gap-2">
             <input
@@ -1055,5 +1031,238 @@ function ClassFormModal({
         </div>
       </form>
     </Modal>
+  );
+}
+
+type SectionChoice = { id: number; name: string; streamId: number | null; stream: string | null };
+
+/** Dropdown multi-select for a class's sections: chosen ones show as chips; the list has search and checkboxes. */
+function SectionMultiSelect({
+  choices,
+  selectedIds,
+  existingById,
+  onToggle,
+  onSetMany,
+  newSections,
+  streamName,
+  onRemoveNew,
+}: {
+  choices: SectionChoice[];
+  selectedIds: Set<number>;
+  existingById: Map<number, ClassSection>;
+  onToggle: (id: number) => void;
+  onSetMany: (ids: number[], on: boolean) => void;
+  newSections: NewSection[];
+  streamName: Map<number, string>;
+  onRemoveNew: (name: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const boxRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  // Close on a click outside or Escape.
+  useEffect(() => {
+    if (!open) return;
+    const onClick = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onClick);
+    document.addEventListener("keydown", onKey, true);
+    requestAnimationFrame(() => searchRef.current?.focus());
+    return () => {
+      document.removeEventListener("mousedown", onClick);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [open]);
+
+  const isLocked = (id: number) => {
+    const existing = existingById.get(id);
+    return Boolean(existing && sectionInUse(existing));
+  };
+
+  const keyword = query.trim().toLowerCase();
+  const filtered = choices.filter(
+    (c) => !keyword || c.name.toLowerCase().includes(keyword) || (c.stream ?? "").toLowerCase().includes(keyword),
+  );
+  const groups = [
+    { label: "General sections", items: filtered.filter((c) => !c.stream) },
+    { label: "Stream sections (classes 11–12)", items: filtered.filter((c) => c.stream) },
+  ].filter((g) => g.items.length);
+
+  const selected = choices.filter((c) => selectedIds.has(c.id));
+  const total = selected.length + newSections.length;
+
+  return (
+    <div ref={boxRef} className="relative">
+      {/* Trigger: chosen sections as chips */}
+      <div
+        role="button"
+        tabIndex={0}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
+        className={`flex min-h-10 w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg border bg-background px-2 py-1.5 text-sm transition ${
+          open ? "border-[#4a4ebd] ring-2 ring-primary/30" : "border-border hover:border-[#4a4ebd]"
+        }`}
+      >
+        {total === 0 && <span className="px-1 text-muted-foreground">Select sections…</span>}
+        {selected.map((c) => {
+          const locked = isLocked(c.id);
+          const existing = existingById.get(c.id);
+          return (
+            <span
+              key={c.id}
+              className="inline-flex items-center gap-1 rounded-md bg-[#1a1d70] px-2 py-0.5 text-xs font-medium text-white"
+              title={locked ? `${plural(existing!.student_count, "student")}, ${plural(existing!.subject_count, "subject")}: can't remove` : undefined}
+            >
+              {locked && <Lock className="h-3 w-3" />}
+              {c.name}
+              {c.stream && c.stream.toLowerCase() !== c.name.toLowerCase() && <span className="text-white/75">({c.stream})</span>}
+              {existing && <span className="text-white/70">· {existing.student_count}</span>}
+              {!locked && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggle(c.id);
+                  }}
+                  aria-label={`Remove ${c.name}`}
+                  className="ml-0.5 rounded hover:bg-white/20"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </span>
+          );
+        })}
+        {newSections.map((n) => (
+          <span
+            key={`new-${n.name}`}
+            className="inline-flex items-center gap-1 rounded-md border border-dashed border-[#1a1d70] bg-[#eef0fd] px-2 py-0.5 text-xs font-medium text-[#1a1d70]"
+          >
+            {n.name}
+            {n.stream_id && <span className="text-violet-700">({streamName.get(n.stream_id) ?? "Stream"})</span>}
+            <span className="opacity-70">new</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemoveNew(n.name);
+              }}
+              aria-label={`Remove ${n.name}`}
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </span>
+        ))}
+        <ChevronDown className={`ml-auto h-4 w-4 shrink-0 text-muted-foreground transition ${open ? "rotate-180" : ""}`} />
+      </div>
+
+      {open && (
+        <div className="absolute left-0 right-0 z-30 mt-1 overflow-hidden rounded-lg border border-border bg-card shadow-lg" role="listbox" aria-multiselectable>
+          <div className="flex items-center gap-2 border-b border-border p-2">
+            <div className="relative flex-1">
+              <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                ref={searchRef}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.preventDefault();
+                }}
+                placeholder="Search section or stream..."
+                className="h-8 w-full rounded-md bg-muted pl-8 pr-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => onSetMany(filtered.map((c) => c.id), true)}
+              className="whitespace-nowrap text-xs font-medium text-primary hover:underline"
+            >
+              Select all
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetMany(filtered.map((c) => c.id), false)}
+              className="whitespace-nowrap text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
+            >
+              Clear
+            </button>
+          </div>
+
+          <div className="max-h-64 overflow-y-auto py-1">
+            {groups.length === 0 ? (
+              <p className="px-3 py-4 text-center text-sm text-muted-foreground">
+                {keyword ? `No section matches "${query}". Add it as a new section below.` : "No sections yet. Add one below."}
+              </p>
+            ) : (
+              groups.map((g) => (
+                <div key={g.label}>
+                  <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{g.label}</p>
+                  {g.items.map((c) => {
+                    const checked = selectedIds.has(c.id);
+                    const locked = checked && isLocked(c.id);
+                    const existing = existingById.get(c.id);
+                    return (
+                      <label
+                        key={c.id}
+                        role="option"
+                        aria-selected={checked}
+                        title={locked ? "Has students or subjects: move them before removing" : undefined}
+                        className={`flex items-center gap-2.5 px-3 py-1.5 text-sm ${locked ? "cursor-not-allowed" : "cursor-pointer hover:bg-muted/60"}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={locked}
+                          onChange={() => onToggle(c.id)}
+                          className="h-4 w-4 accent-[#1a1d70]"
+                        />
+                        <span className="font-medium text-foreground">{c.name}</span>
+                        {c.stream && (
+                          <span className="inline-flex items-center gap-1 text-xs text-violet-700">
+                            <GraduationCap className="h-3.5 w-3.5" />
+                            {c.stream}
+                          </span>
+                        )}
+                        <span className="ml-auto text-xs text-muted-foreground">
+                          {locked ? (
+                            <span className="inline-flex items-center gap-1">
+                              <Lock className="h-3 w-3" /> {plural(existing!.student_count, "student")}
+                            </span>
+                          ) : existing ? (
+                            plural(existing.student_count, "student")
+                          ) : null}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="flex items-center justify-between border-t border-border px-3 py-2 text-xs text-muted-foreground">
+            <span>{plural(total, "section")} selected</span>
+            <button type="button" onClick={() => setOpen(false)} className="font-medium text-primary hover:underline">
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

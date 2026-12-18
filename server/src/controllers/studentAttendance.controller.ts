@@ -3,6 +3,7 @@ import {
   Response,
   NextFunction,
 } from "express";
+import { getTeacherAttendanceWindow } from "../utils/appSettings.js";
 
 import {
   StudentAttendanceModel,
@@ -39,7 +40,99 @@ const isValidDateString = (value: string): boolean => {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 };
 
+
+/**
+ * Who may take attendance for a class-section: admins always; teachers only
+ * for sections they are class teacher of or teach a period in.
+ */
+const ensureCanMark = async (req: Request, classSectionId: number, academicYearId: number): Promise<void> => {
+  if (req.user?.role === "admin") return;
+  const teacherId = Number(req.userId);
+  const allowed = await StudentAttendanceModel.teacherClassSections(teacherId, academicYearId);
+  if (!allowed.has(classSectionId)) {
+    throw new AppError("You can only take attendance for classes you teach or are class teacher of.", 403);
+  }
+};
+
+const readDate = (value: unknown, label = "Attendance date"): string => {
+  const date = typeof value === "string" ? value.trim() : "";
+  if (!date) throw new AppError(`${label} is required`, 400);
+  if (!isValidDateString(date)) throw new AppError(`${label} must be a valid YYYY-MM-DD date`, 400);
+  return date;
+};
+
+/** YYYY-MM-DD of `days` days before today (local time). */
+const daysAgoLocal = (days: number): string => {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+/** Teachers may only go back as many days as Settings → Academic allows (admins: no limit). */
+const ensureTeacherWindow = async (req: Request, date: string): Promise<void> => {
+  if (req.user?.role === "admin") return;
+  const days = await getTeacherAttendanceWindow();
+  if (days === null || date >= daysAgoLocal(days)) return;
+  throw new AppError(
+    days === 0
+      ? "Teachers can only change today's attendance. Ask an admin to change older days."
+      : `Teachers can only change attendance for the last ${days} day${days === 1 ? "" : "s"}. Ask an admin to change older days.`,
+    403,
+  );
+};
+
+/** The date must be inside the session and not in the future. */
+const ensureDateAllowed = (date: string, header: { session_start: string; session_end: string }): void => {
+  if (date > todayLocal()) throw new AppError("Attendance can't be taken for a future date.", 400);
+  if (date < header.session_start || date > header.session_end) {
+    throw new AppError(
+      `The date must be inside this session (${header.session_start} to ${header.session_end}).`,
+      400,
+    );
+  }
+};
+
 export class StudentAttendanceController {
+  /**
+   * GET /student-attendence/sheet/:classSectionId?date=YYYY-MM-DD
+   * Students of the class-section with their mark for the date, plus who marked it.
+   */
+  static getSheet = catchAsync(async (req: Request, res: Response, next: NextFunction) => {
+    const classSectionId = Number(req.params.classSectionId);
+    if (!Number.isInteger(classSectionId) || classSectionId <= 0) {
+      return next(new AppError("Invalid class section ID", 400));
+    }
+    const date = readDate(req.query.date);
+    const academicYearId = getAcademicYearIdFromSession(req);
+
+    const header = await StudentAttendanceModel.sheetHeader(classSectionId, academicYearId, date);
+    if (!header) return next(new AppError("This class and section is not part of the current session.", 404));
+
+    let canMark = true;
+    let reason: string | null = null;
+    try {
+      await ensureCanMark(req, classSectionId, academicYearId);
+    } catch (error) {
+      canMark = false;
+      reason = (error as Error).message;
+    }
+    if (canMark) {
+      try {
+                ensureDateAllowed(date, header);
+        await ensureTeacherWindow(req, date);
+      } catch (error) {
+        canMark = false;
+        reason = (error as Error).message;
+      }
+    }
+
+    const students = await StudentAttendanceModel.sheetRows(classSectionId, academicYearId, date);
+    res.status(200).json({
+      status: "success",
+      data: { header, students, can_mark: canMark, read_only_reason: reason },
+    });
+  });
 
   /**
    * GET
@@ -82,9 +175,14 @@ export class StudentAttendanceController {
         daysParam,
       );
 
+      const allowed =
+        req.user?.role === "teacher"
+          ? [...(await StudentAttendanceModel.teacherClassSections(Number(req.userId), academicYearId))]
+          : null;
+
       res.status(200).json({
         status: "success",
-        data: summary,
+        data: { ...summary, allowed_class_section_ids: allowed },
       });
     },
   );
@@ -98,8 +196,6 @@ export class StudentAttendanceController {
     ) => {
       const attendanceReq =
         req;
-        // console.log(req)
-        // return
       const {
         class_section_id,
         attendance_date,
@@ -130,14 +226,14 @@ export class StudentAttendanceController {
         );
       }
 
-      if (!attendance_date) {
-        return next(
-          new AppError(
-            "Attendance date is required",
-            400,
-          ),
-        );
+      const attendanceDate = readDate(attendance_date);
+      const header = await StudentAttendanceModel.sheetHeader(classSectionId, academic_year_id, attendanceDate);
+      if (!header) {
+        return next(new AppError("This class and section is not part of the current session.", 404));
       }
+            ensureDateAllowed(attendanceDate, header);
+      await ensureTeacherWindow(req, attendanceDate);
+      await ensureCanMark(req, classSectionId, academic_year_id);
 
     
 
@@ -214,6 +310,17 @@ export class StudentAttendanceController {
 
       
 
+      const enrolled = await StudentAttendanceModel.enrolledIds(classSectionId, academic_year_id);
+      const outsiders = studentIds.filter((id) => !enrolled.has(id));
+      if (outsiders.length) {
+        return next(
+          new AppError(
+            `${outsiders.length} of these students are not active students of ${header.class_name}-${header.section_name} this session. Reload the page and try again.`,
+            400,
+          ),
+        );
+      }
+
       const normalizedAttendance: AttendanceRow[] =
         (
           attendance as AttendanceRow[]
@@ -240,7 +347,7 @@ export class StudentAttendanceController {
 
             teacher_id,
 
-            attendance_date,
+            attendance_date: attendanceDate,
 
             attendance:
               normalizedAttendance,
@@ -251,7 +358,7 @@ export class StudentAttendanceController {
         status: "success",
 
         message:
-          "Attendance saved successfully",
+          `Attendance saved for ${header.class_name}-${header.section_name}: ${normalizedAttendance.filter((r) => r.attended === "present").length} present, ${normalizedAttendance.filter((r) => r.attended === "absent").length} absent.`,
 
         total: result.length,
 
@@ -392,6 +499,10 @@ export class StudentAttendanceController {
             ),
           );
         }
+
+                readDate(attendanceDate);
+        await ensureCanMark(req, classSectionId, academicYearId);
+        await ensureTeacherWindow(req, attendanceDate);
 
         const deletedCount =
           await StudentAttendanceModel.deleteByClassAndDate(

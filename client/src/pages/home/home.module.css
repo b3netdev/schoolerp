@@ -4,6 +4,7 @@
   position: relative;
   width: 100dvw;
   height: 100dvh;
+  background-color: #1a1d70; /* while the photo loads */
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;

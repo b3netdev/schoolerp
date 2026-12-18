@@ -76,13 +76,21 @@ const useTeacher = () => {
   const getTeachers = async (
     status: TeacherStatusFilter = "all",
     page = 1,
-    limit = 10,
+        limit = 10,
+    search = "",
+    focusId: number | null = null,
   ) => {
     try {
       const result = await api.get(
         "/teacher/get-teachers",
         {
-          params: { status, page, limit },
+          params: {
+            status,
+            page,
+            limit,
+            ...(search.trim() ? { search: search.trim() } : {}),
+            ...(focusId ? { focus_id: focusId } : {}),
+          },
         },
       );
 
@@ -151,8 +159,9 @@ const useTeacher = () => {
       );
 
       if (result?.data?.success) {
-        dispatch(addTeacher(result.data.data));
-        return true;
+                dispatch(addTeacher(result.data.data));
+        // The saved teacher (truthy), so the page can jump to it.
+        return (result.data.data as { id?: number } | undefined) ?? true;
       }
 
       return false;

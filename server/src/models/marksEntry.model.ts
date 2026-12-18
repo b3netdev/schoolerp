@@ -389,8 +389,9 @@ export class MarksEntryModel {
   /** Students of the class-section (this session) with any saved mark for the assignment. */
   static async sheetRows(examAssignId: number, classSectionId: number) {
     const result = await query<{
-      student_id: number;
+            student_id: number;
       student_code: string | null;
+      roll_no: number | null;
       first_name: string | null;
       last_name: string | null;
       profile_image: string | null;
@@ -403,7 +404,7 @@ export class MarksEntryModel {
       updated_at: Date | null;
     }>(
       `
-      SELECT st.id AS student_id, st.student_code, st.first_name, st.last_name,
+            SELECT st.id AS student_id, st.student_code, scr.roll_no, st.first_name, st.last_name,
              pm.meta_value AS profile_image, st.status AS student_status,
              me.id AS entry_id, me.mark_obtained, me.attendance_status, me.remarks,
              me.entered_role, me.updated_at
@@ -414,7 +415,7 @@ export class MarksEntryModel {
       LEFT JOIN public.marks_entry me
         ON me.exam_assign_id = $1 AND me.student_id = st.id AND me.deleted_at IS NULL
       WHERE scr.class_section_id = $2 AND scr.deleted_at IS NULL
-      ORDER BY LOWER(st.first_name), LOWER(st.last_name), st.id
+            ORDER BY scr.roll_no ASC NULLS LAST, LOWER(st.first_name), LOWER(st.last_name), st.id
       `,
       [examAssignId, classSectionId],
     );

@@ -407,13 +407,8 @@ UNIQUE (
 
 
 
-CREATE UNIQUE INDEX uq_student_attendence_daily
-ON public.student_attendence (
-    student_id,
-    academic_year_id,
-    class_section_id,
-    attendance_date
-);
+-- One mark per student, session, class-section and day is enforced by the
+-- constraint uq_student_attendance above (no separate index needed).
 
 
 

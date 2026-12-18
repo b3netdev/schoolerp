@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import useBranding from "@/hooks/useBranding";
 import { useId, useState } from "react";
 import type { FormEvent } from "react";
 import { useAppDispatch } from "../../../redux/hooks";
@@ -13,14 +14,18 @@ export type TeacherSigninValues = {
 type TeacherSigninProps = {
   onSubmit?: (values: TeacherSigninValues) => void | Promise<void>;
   onForgotPassword?: () => void;
+  /** Overrides the name saved in Settings. */
   schoolName?: string;
 };
 
 export default function TeacherSignin({
   onSubmit,
   onForgotPassword,
-  schoolName = "EduSyncOne",
+  schoolName: schoolNameProp,
 }: TeacherSigninProps) {
+  const branding = useBranding();
+  const schoolName = schoolNameProp || branding.schoolName || "\u00a0";
+  const logo = branding.logoUrl ? <img src={branding.logoUrl} alt="" className="size-full rounded-xl bg-white object-contain p-1.5" /> : null;
   const teacherIdId = useId();
   const passwordId = useId();
   const errorId = useId();
@@ -71,9 +76,9 @@ export default function TeacherSignin({
           <div className="absolute -bottom-28 -left-24 size-80 rounded-full border-[28px] border-white/10" />
           <div className="relative">
             <div className="grid size-12 place-items-center rounded-xl border border-white/20 bg-white/10 backdrop-blur-sm">
-              <svg aria-hidden="true" className="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 10 9-6 9 6" /><path d="M5 10v9h14v-9" /><path d="M9 19v-5h6v5" /><path d="M8 10h.01M12 10h.01M16 10h.01" /></svg>
+              {logo ?? <svg aria-hidden="true" className="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 10 9-6 9 6" /><path d="M5 10v9h14v-9" /><path d="M9 19v-5h6v5" /><path d="M8 10h.01M12 10h.01M16 10h.01" /></svg>}
             </div>
-            <p className="mt-8 text-sm font-semibold uppercase tracking-[0.18em] text-white/75">{schoolName}</p>
+            <p className="mt-8 text-lg font-bold tracking-tight text-white">{schoolName}</p>
             <h1 className="mt-3 max-w-sm text-4xl font-bold leading-tight tracking-tight">Your teaching workspace, in one place.</h1>
             <p className="mt-5 max-w-sm text-sm leading-7 text-white/80">Manage your classes, sections, attendance, and daily academic tasks securely.</p>
           </div>
@@ -82,8 +87,8 @@ export default function TeacherSignin({
 
         <div className="p-7 sm:p-10">
           <div className="mb-8 lg:hidden">
-            <div className="grid size-12 place-items-center rounded-xl bg-primary text-primary-foreground shadow-lg shadow-primary/20"><svg aria-hidden="true" className="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 10 9-6 9 6" /><path d="M5 10v9h14v-9" /><path d="M9 19v-5h6v5" /><path d="M8 10h.01M12 10h.01M16 10h.01" /></svg></div>
-            <p className="mt-5 text-xs font-bold uppercase tracking-[0.16em] text-primary">{schoolName}</p>
+            <div className="grid size-12 place-items-center rounded-xl bg-primary text-primary-foreground shadow-lg shadow-primary/20">{logo ?? <svg aria-hidden="true" className="size-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 10 9-6 9 6" /><path d="M5 10v9h14v-9" /><path d="M9 19v-5h6v5" /><path d="M8 10h.01M12 10h.01M16 10h.01" /></svg>}</div>
+            <p className="mt-5 text-base font-bold text-primary">{schoolName}</p>
           </div>
 
           <div><p className="text-sm font-semibold text-primary">Teacher portal</p><h2 className="mt-2 text-3xl font-bold tracking-tight text-card-foreground">Welcome back</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">Enter your credentials to continue to your dashboard.</p></div>

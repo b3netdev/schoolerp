@@ -6,6 +6,7 @@ import { AppError } from "../utils/AppError.js";
 import bcrypt from "bcrypt";
 import jwt, { SignOptions } from "jsonwebtoken";
 import { TeacherModel } from "../models/teachers.model.js";
+import { assertPasswordLength } from "../utils/appSettings.js";
 
 export const createAdmin = catchAsync(
   async (req: Request, res: Response, next: NextFunction) => {
@@ -227,11 +228,7 @@ export const changePassword = catchAsync(
     if (!currentPassword || !newPassword) {
       return next(new AppError("Current and new password are required", 400));
     }
-    if (newPassword.length < 6) {
-      return next(
-        new AppError("New password must be at least 6 characters", 400),
-      );
-    }
+        await assertPasswordLength(String(newPassword), "New password");
 
     const user = await UserModel.findById(req.user.id);
     if (!user) return next(new AppError("User not found", 404));

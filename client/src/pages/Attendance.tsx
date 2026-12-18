@@ -1,21 +1,17 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-
-import {
+  AlertTriangle,
   CalendarDays,
   CheckCircle2,
-  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Loader2,
+  Lock,
   RotateCcw,
   Save,
   Search,
+  Trash2,
   Users,
   XCircle,
 } from "lucide-react";
@@ -23,981 +19,824 @@ import {
 import api from "@/lib/api";
 import { Breadcrumb } from "@/components/common/Breadcrumb";
 import { PageHeader } from "@/components/common/PageHeader";
-import useClassSection from "@/hooks/useClassSection";
-import useStudent from "@/hooks/useStudent";
+import { ConfirmModal } from "@/components/common/ConfirmModal";
+import { getProfileImageUrl } from "@/lib/profileImage";
 import { useAppSelector } from "../../redux/hooks";
 
-const ATTENDANCE_API = "/student-attendence";
+const API = "/student-attendence";
 
-type AttendanceStatus = "present" | "absent";
-type AttendanceMap = Record<number, AttendanceStatus>;
+type Status = "present" | "absent";
 
-type StudentRecord = {
-  id: number | string;
-  student_code?: string | null;
-  first_name?: string | null;
-  last_name?: string | null;
-  status?: string | null;
-  deleted_at?: string | null;
-  class_section_id?: number | string | null;
-  class_name?: string | null;
-  section_name?: string | null;
-  roll_number?: string | number | null;
-  admission_number?: string | null;
-  meta?: Record<string, unknown> | null;
+type SummaryClass = {
+  class_section_id: number;
+  class_id: number;
+  class_name: string;
+  section_name: string;
+  enrolled: number;
+  present: number;
+  absent: number;
+  marked: boolean;
+  rate: number | null;
 };
 
-type ClassSectionRecord = {
-  id: number | string;
-  class_id?: number | string | null;
-  class_name?: string | null;
-  section_id?: number | string | null;
-  section_name?: string | null;
-  section_stream?: string | null;
-  deleted_at?: string | null;
-};
-
-type ExistingAttendance = {
-  student_id: number;
-  attended: AttendanceStatus;
-};
-
-type ApiErrorLike = {
-  message?: unknown;
-  response?: {
-    data?: {
-      message?: unknown;
-    };
+type Summary = {
+  date: string;
+  totals: {
+    enrolled: number;
+    present: number;
+    absent: number;
+    marked: number;
+    unmarked: number;
+    rate: number | null;
+    sections_total: number;
+    sections_marked: number;
   };
+  by_class: SummaryClass[];
+  allowed_class_section_ids: number[] | null;
 };
 
-type SummaryTone = "default" | "success" | "danger" | "warning";
-
-type SummaryCardProps = {
-  icon: ReactNode;
-  label: string;
-  value: number | string;
-  hint: string;
-  tone?: SummaryTone;
+type SheetStudent = {
+  student_id: number;
+  student_code: string;
+  roll_no: number | null;
+  first_name: string;
+  last_name: string | null;
+  gender: string | null;
+  profile_image: string | null;
+  attended: Status | null;
 };
 
-const formatDateForInput = (date: Date): string => {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+type Sheet = {
+  header: {
+    class_section_id: number;
+    class_name: string;
+    section_name: string;
+    stream: string | null;
+    class_teacher: string | null;
+    session_start: string;
+    session_end: string;
+    marked_at: string | null;
+    marked_by: string | null;
+  };
+  students: SheetStudent[];
+  can_mark: boolean;
+  read_only_reason: string | null;
 };
 
-const toPositiveInteger = (value: unknown): number | null => {
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const parseYmd = (v: string) => {
+  const [y, m, d] = v.split("-").map(Number);
+  return new Date(y, m - 1, d);
 };
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null;
-
-const getApiErrorMessage = (error: unknown, fallback: string): string => {
-  const apiError = error as ApiErrorLike;
-  const responseMessage = apiError.response?.data?.message;
-
-  if (typeof responseMessage === "string" && responseMessage.trim()) {
-    return responseMessage;
-  }
-
-  if (typeof apiError.message === "string" && apiError.message.trim()) {
-    return apiError.message;
-  }
-
-  return fallback;
+const shiftDay = (v: string, days: number) => {
+  const d = parseYmd(v);
+  d.setDate(d.getDate() + days);
+  return ymd(d);
 };
-
-const getStudentName = (student: StudentRecord): string => {
-  const fullName = [student.first_name, student.last_name]
-    .filter(
-      (value): value is string =>
-        typeof value === "string" && value.trim().length > 0,
-    )
-    .join(" ")
-    .trim();
-
-  return fullName || `Student #${String(student.id)}`;
-};
-
-const getClassSectionName = (relation: ClassSectionRecord): string => {
-  const className = relation.class_name?.trim() || "Class";
-  const sectionName = relation.section_name?.trim() || "";
-  const stream = relation.section_stream?.trim() || "";
-
-  if (!sectionName) return className;
-
-  return `${className} - ${sectionName}${stream ? ` (${stream})` : ""}`;
-};
-
-const getStudentRoll = (student: StudentRecord): string => {
-  if (student.roll_number !== undefined && student.roll_number !== null) {
-    return String(student.roll_number);
-  }
-
-  const metaRoll = student.meta?.roll_number;
-  if (typeof metaRoll === "string" || typeof metaRoll === "number") {
-    return String(metaRoll);
-  }
-
-  return "-";
-};
-
-const normalizeAttendanceRows = (responseData: unknown): ExistingAttendance[] => {
-  let payload: unknown = responseData;
-
-  if (isRecord(payload) && "data" in payload) {
-    payload = payload.data;
-  }
-
-  if (!Array.isArray(payload)) return [];
-
-  return payload.flatMap((item): ExistingAttendance[] => {
-    if (!isRecord(item)) return [];
-
-    const studentId = toPositiveInteger(item.student_id);
-    const attended = item.attended;
-
-    if (
-      !studentId ||
-      (attended !== "present" && attended !== "absent")
-    ) {
-      return [];
-    }
-
-    return [{ student_id: studentId, attended }];
-  });
-};
-
-const summaryToneClasses: Record<SummaryTone, string> = {
-  default: "bg-primary/10 text-primary",
-  success: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-  danger: "bg-rose-500/10 text-rose-600 dark:text-rose-400",
-  warning: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-};
-
-function SummaryCard({
-  icon,
-  label,
-  value,
-  hint,
-  tone = "default",
-}: SummaryCardProps) {
-  return (
-    <div className="rounded-xl border border-border bg-card p-5">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="text-sm font-medium text-muted-foreground">{label}</p>
-          <p className="mt-2 text-2xl font-semibold text-foreground">{value}</p>
-          <p className="mt-1 text-xs text-muted-foreground">{hint}</p>
-        </div>
-
-        <div
-          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${summaryToneClasses[tone]}`}
-        >
-          {icon}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function EmptyPanel({
-  icon,
-  title,
-  description,
-}: {
-  icon: ReactNode;
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="flex min-h-[240px] flex-col items-center justify-center px-6 py-10 text-center">
-      <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
-        {icon}
-      </div>
-      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
-      <p className="mt-1 max-w-md text-sm text-muted-foreground">
-        {description}
-      </p>
-    </div>
-  );
-}
+const longDate = (v: string) =>
+  parseYmd(v).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+const fullName = (s: SheetStudent) => [s.first_name, s.last_name].filter(Boolean).join(" ");
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export default function Attendance() {
-  const classSectionState = useAppSelector(
-    (state) => state.classSection.classSectionRelations,
-  );
-  const selectedAcademicYear = useAppSelector(
-    (state: any) => state.academicYear.selectedAcademicYear,
+  const isAdmin = useAppSelector((state) => state.auth.user?.role) === "admin";
+  const session = useAppSelector(
+    (state) => (state as { academicYear?: { selectedAcademicYear?: { id?: number } | null } }).academicYear?.selectedAcademicYear,
   );
 
-  const studentState = useAppSelector((state) => state.student.students);
+  const today = useMemo(() => ymd(new Date()), []);
+  const [date, setDate] = useState(today);
+  const [classSectionId, setClassSectionId] = useState<number | null>(() => {
+    const saved = Number(sessionStorage.getItem("attendanceClassSectionId"));
+    return Number.isInteger(saved) && saved > 0 ? saved : null;
+  });
 
-  const classSectionRelations =
-    classSectionState as unknown as ClassSectionRecord[];
-  const students = studentState as unknown as StudentRecord[];
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [sheetLoading, setSheetLoading] = useState(false);
+  /** Which "classSectionId|date" the shown sheet belongs to. */
+  const [sheetFor, setSheetFor] = useState("");
+  const sheetRequest = useRef(0);
+  const sheetRef = useRef<HTMLDivElement>(null);
 
-  const { getClassSections } = useClassSection();
-  const { getStudents } = useStudent();
-
-  const today = useMemo(() => formatDateForInput(new Date()), []);
-
-  const [selectedDate, setSelectedDate] = useState(today);
-  const [selectedClassId, setSelectedClassId] = useState("");
-  const [selectedSectionId, setSelectedSectionId] = useState("");
+  const [marks, setMarks] = useState<Record<number, Status>>({});
   const [search, setSearch] = useState("");
-  const [attendanceMap, setAttendanceMap] = useState<AttendanceMap>({});
+  const [onlyAbsent, setOnlyAbsent] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [pendingSwitch, setPendingSwitch] = useState<{ date: string; classSectionId: number | null } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [attendanceLoading, setAttendanceLoading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  /* ---------- loading ---------- */
 
-  const [errorMessage, setErrorMessage] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
-  const [hasExistingAttendance, setHasExistingAttendance] = useState(false);
-
-  const attendanceRequestVersion = useRef(0);
-
-  useEffect(() => {
-    let mounted = true;
-
-    const loadInitialData = async (): Promise<void> => {
-      try {
-        setInitialLoading(true);
-        setErrorMessage("");
-
-        await Promise.all([
-          getClassSections("all"),
-          getStudents("active"),
-        ]);
-      } catch (error: unknown) {
-        console.error("Failed to load attendance dependencies:", error);
-
-        if (mounted) {
-          setErrorMessage(
-            getApiErrorMessage(
-              error,
-              "Unable to load classes or students.",
-            ),
-          );
-        }
-      } finally {
-        if (mounted) setInitialLoading(false);
-      }
-    };
-
-    void loadInitialData();
-
-    return () => {
-      mounted = false;
-    };
-    
+  const loadSummary = useCallback(async (forDate: string) => {
+    setSummaryLoading(true);
+    try {
+      const res = await api.get(`${API}/summary`, { params: { date: forDate, days: 1 } });
+      setSummary(res.data?.data ?? null);
+    } catch {
+      setSummary(null);
+    } finally {
+      setSummaryLoading(false);
+    }
   }, []);
 
-  const activeClassSections = useMemo(() => {
-    return classSectionRelations
-      .filter((relation) => !relation.deleted_at)
-      .sort((a, b) =>
-        getClassSectionName(a).localeCompare(getClassSectionName(b), undefined, {
-          numeric: true,
-        }),
-      );
-  }, [classSectionRelations]);
-
-  const classOptions = useMemo(() => {
-    const uniqueClasses = new Map<string, string>();
-
-    activeClassSections.forEach((relation) => {
-      if (relation.class_id !== null && relation.class_id !== undefined) {
-        uniqueClasses.set(String(relation.class_id), relation.class_name || "Class");
-      }
-    });
-
-    return Array.from(uniqueClasses, ([id, name]) => ({ id, name })).sort(
-      (first, second) => first.name.localeCompare(second.name, undefined, { numeric: true }),
-    );
-  }, [activeClassSections]);
-
-  const sectionOptions = useMemo(() => {
-    if (!selectedClassId) return [];
-
-    const uniqueSections = new Map<string, string>();
-
-    activeClassSections
-      .filter((relation) => String(relation.class_id) === selectedClassId)
-      .forEach((relation) => {
-        if (relation.section_id !== null && relation.section_id !== undefined) {
-          uniqueSections.set(
-            String(relation.section_id),
-            `${relation.section_name || "Section"}${relation.section_stream ? ` (${relation.section_stream})` : ""}`,
-          );
-        }
-      });
-
-    return Array.from(uniqueSections, ([id, name]) => ({ id, name })).sort(
-      (first, second) => first.name.localeCompare(second.name, undefined, { numeric: true }),
-    );
-  }, [activeClassSections, selectedClassId]);
-
-  const selectedClassSectionId = useMemo(() => {
-    const relation = activeClassSections.find(
-      (item) =>
-        String(item.class_id) === selectedClassId &&
-        String(item.section_id) === selectedSectionId,
-    );
-
-    return relation ? String(relation.id) : "";
-  }, [activeClassSections, selectedClassId, selectedSectionId]);
-
-  const classStudents = useMemo(() => {
-    const classSectionId = toPositiveInteger(selectedClassSectionId);
-    if (!classSectionId) return [];
-
-    return students
-      .filter((student) => {
-        const studentClassSectionId = toPositiveInteger(student.class_section_id);
-        return (
-          studentClassSectionId === classSectionId &&
-          student.status !== "inactive" &&
-          !student.deleted_at
-        );
-      })
-      .sort((a, b) => {
-        const rollA = Number(getStudentRoll(a));
-        const rollB = Number(getStudentRoll(b));
-
-        if (
-          Number.isFinite(rollA) &&
-          Number.isFinite(rollB) &&
-          rollA !== rollB
-        ) {
-          return rollA - rollB;
-        }
-
-        return getStudentName(a).localeCompare(getStudentName(b));
-      });
-  }, [students, selectedClassSectionId]);
-
-  const filteredStudents = useMemo(() => {
-    const keyword = search.trim().toLowerCase();
-    if (!keyword) return classStudents;
-
-    return classStudents.filter((student) => {
-      const searchable = [
-        getStudentName(student),
-        student.student_code,
-        student.admission_number,
-        getStudentRoll(student),
-      ]
-        .filter((value) => value !== undefined && value !== null)
-        .join(" ")
-        .toLowerCase();
-
-      return searchable.includes(keyword);
-    });
-  }, [classStudents, search]);
-
-  const presentCount = useMemo(
-    () =>
-      classStudents.filter((student) => {
-        const id = toPositiveInteger(student.id);
-        return id ? attendanceMap[id] === "present" : false;
-      }).length,
-    [classStudents, attendanceMap],
-  );
-
-  const absentCount = useMemo(
-    () =>
-      classStudents.filter((student) => {
-        const id = toPositiveInteger(student.id);
-        return id ? attendanceMap[id] === "absent" : false;
-      }).length,
-    [classStudents, attendanceMap],
-  );
-
-  const markedCount = presentCount + absentCount;
-  const notMarkedCount = Math.max(0, classStudents.length - markedCount);
-  const attendancePercentage =
-    classStudents.length > 0
-      ? Math.round((presentCount / classStudents.length) * 100)
-      : 0;
-
-  const loadExistingAttendance = useCallback(async (): Promise<void> => {
-    const classSectionId = toPositiveInteger(selectedClassSectionId);
-    if (!classSectionId || !selectedDate) return;
-
-    const requestVersion = ++attendanceRequestVersion.current;
-
+  const loadSheet = useCallback(async (id: number, forDate: string) => {
+    const request = ++sheetRequest.current;
+    setSheetLoading(true);
     try {
-      setAttendanceLoading(true);
-      setErrorMessage("");
-      setSuccessMessage("");
-
-      const response = await api.get(
-        `${ATTENDANCE_API}/class/${classSectionId}`,
-        {
-          params: { date: selectedDate },
-        },
-      );
-
-      if (requestVersion !== attendanceRequestVersion.current) return;
-
-      const rows = normalizeAttendanceRows(response.data);
-      const nextMap: AttendanceMap = {};
-
-      rows.forEach((row) => {
-        nextMap[row.student_id] = row.attended;
-      });
-
-      setAttendanceMap(nextMap);
-      setHasExistingAttendance(rows.length > 0);
-    } catch (error: unknown) {
-      if (requestVersion !== attendanceRequestVersion.current) return;
-
-      console.error("Failed to load attendance:", error);
-      setAttendanceMap({});
-      setHasExistingAttendance(false);
-      setErrorMessage(
-        getApiErrorMessage(
-          error,
-          "Unable to load attendance for the selected class and date.",
-        ),
-      );
+      const res = await api.get(`${API}/sheet/${id}`, { params: { date: forDate }, skipErrorToast: true });
+      if (request !== sheetRequest.current) return; // a newer section/date was picked meanwhile
+      const data: Sheet = res.data?.data;
+      setSheet(data);
+      setSheetFor(`${id}|${forDate}`);
+      const next: Record<number, Status> = {};
+      for (const s of data.students) if (s.attended) next[s.student_id] = s.attended;
+      setMarks(next);
+    } catch {
+      if (request !== sheetRequest.current) return;
+      // Class-section not in this session (e.g. remembered from another year).
+      setSheet(null);
+      setSheetFor("");
+      setClassSectionId(null);
     } finally {
-      if (requestVersion === attendanceRequestVersion.current) {
-        setAttendanceLoading(false);
-      }
+      if (request === sheetRequest.current) setSheetLoading(false);
     }
-  }, [selectedClassSectionId, selectedDate]);
+  }, []);
 
   useEffect(() => {
-    attendanceRequestVersion.current += 1;
-    setAttendanceMap({});
-    setHasExistingAttendance(false);
+    void loadSummary(date);
+  }, [date, loadSummary, session?.id]);
+
+  useEffect(() => {
     setSearch("");
-    setSuccessMessage("");
-    setErrorMessage("");
-
-    if (selectedClassSectionId && selectedDate) {
-      void loadExistingAttendance();
+    setOnlyAbsent(false);
+    if (classSectionId) {
+      sessionStorage.setItem("attendanceClassSectionId", String(classSectionId));
+      void loadSheet(classSectionId, date);
+    } else {
+      setSheet(null);
+      setMarks({});
     }
-  }, [selectedClassSectionId, selectedDate, selectedAcademicYear?.id, loadExistingAttendance]);
+  }, [classSectionId, date, loadSheet, session?.id]);
 
-  const setStudentAttendance = (
-    studentId: number,
-    status: AttendanceStatus,
-  ): void => {
-    setAttendanceMap((current) => ({
-      ...current,
-      [studentId]: status,
-    }));
-    setSuccessMessage("");
+  /* ---------- derived ---------- */
+
+  // Loading a different section or day: hide the old sheet so it isn't mistaken for the new one.
+  // (A reload of the same sheet after saving keeps it on screen.)
+  const switching = sheetLoading && !!classSectionId && sheetFor !== `${classSectionId}|${date}`;
+
+  const classLabel = (id: number | null) => {
+    const c = summary?.by_class?.find((x) => x.class_section_id === id);
+    return c ? `${c.class_name} · Section ${c.section_name}` : "";
   };
 
-  const markAll = (status: AttendanceStatus): void => {
-    const nextMap: AttendanceMap = {};
+  const saved = useMemo(() => {
+    const map: Record<number, Status> = {};
+    for (const s of sheet?.students ?? []) if (s.attended) map[s.student_id] = s.attended;
+    return map;
+  }, [sheet]);
 
-    classStudents.forEach((student) => {
-      const studentId = toPositiveInteger(student.id);
-      if (studentId) nextMap[studentId] = status;
-    });
+  const dirty = useMemo(() => {
+    const ids = new Set([...Object.keys(saved), ...Object.keys(marks)]);
+    for (const id of ids) if (saved[Number(id)] !== marks[Number(id)]) return true;
+    return false;
+  }, [saved, marks]);
 
-    setAttendanceMap(nextMap);
-    setSuccessMessage("");
-    setErrorMessage("");
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  const students = sheet?.students ?? [];
+  const present = students.filter((s) => marks[s.student_id] === "present").length;
+  const absent = students.filter((s) => marks[s.student_id] === "absent").length;
+  const unmarked = students.length - present - absent;
+  const alreadySaved = Object.keys(saved).length > 0;
+
+  const visible = useMemo(() => {
+    const keyword = search.trim().toLowerCase();
+    return students.filter(
+      (s) =>
+        (!onlyAbsent || marks[s.student_id] === "absent") &&
+        (!keyword ||
+          (/^\d+$/.test(keyword) && String(s.roll_no ?? "") === keyword) ||
+          `${fullName(s)} ${s.student_code}`.toLowerCase().includes(keyword)),
+    );
+  }, [students, search, onlyAbsent, marks]);
+
+  const allowed = summary?.allowed_class_section_ids ? new Set(summary.allowed_class_section_ids) : null;
+  const classes = useMemo(() => {
+    const groups = new Map<string, SummaryClass[]>();
+    for (const c of summary?.by_class ?? []) groups.set(c.class_name, [...(groups.get(c.class_name) ?? []), c]);
+    return [...groups.entries()];
+  }, [summary]);
+
+  const weeklyOff = useAppSelector((state) => {
+    const row = state.settings.settings.find((s) => s.key === "weekly_off_days");
+    return String(row ? row.value ?? "" : "sunday");
+  });
+  const DAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+  const dayName = DAY_NAMES[parseYmd(date).getDay()];
+  const isWeeklyOff = weeklyOff.split(",").map((d) => d.trim()).includes(dayName);
+  const readOnly = !sheet?.can_mark;
+
+  /* ---------- actions ---------- */
+
+  const go = (next: { date?: string; classSectionId?: number | null }) => {
+    const target = { date: next.date ?? date, classSectionId: next.classSectionId !== undefined ? next.classSectionId : classSectionId };
+    if (target.date === date && target.classSectionId === classSectionId) return;
+    if (dirty) {
+      setPendingSwitch(target);
+      return;
+    }
+    setDate(target.date);
+    setClassSectionId(target.classSectionId);
   };
 
-  const clearAttendance = (): void => {
-    setAttendanceMap({});
-    setSuccessMessage("");
-    setErrorMessage("");
+  const markAll = (status: Status) => {
+    const next: Record<number, Status> = {};
+    for (const s of students) next[s.student_id] = status;
+    setMarks(next);
   };
 
-  const submitAttendance = async (): Promise<void> => {
-    setErrorMessage("");
-    setSuccessMessage("");
-
-    const classSectionId = toPositiveInteger(selectedClassSectionId);
-
-    if (!classSectionId) {
-      setErrorMessage("Please select a class and section.");
-      return;
-    }
-
-    if (!selectedDate) {
-      setErrorMessage("Please select an attendance date.");
-      return;
-    }
-
-    if (selectedDate > today) {
-      setErrorMessage("Attendance cannot be submitted for a future date.");
-      return;
-    }
-
-    if (classStudents.length === 0) {
-      setErrorMessage("No students found for the selected class.");
-      return;
-    }
-
-    if (markedCount !== classStudents.length) {
-      setErrorMessage(
-        `${notMarkedCount} student${notMarkedCount === 1 ? "" : "s"} still need an attendance status.`,
-      );
-      return;
-    }
-
-    const attendance = classStudents.flatMap((student) => {
-      const studentId = toPositiveInteger(student.id);
-      if (!studentId) return [];
-
-      const attended = attendanceMap[studentId];
-      if (!attended) return [];
-
-      return [{ student_id: studentId, attended }];
-    });
-
-    if (attendance.length !== classStudents.length) {
-      setErrorMessage("Unable to prepare attendance for all students.");
-      return;
-    }
-
+  const save = async () => {
+    if (!sheet || unmarked > 0) return;
+    setSaving(true);
     try {
-      setSubmitting(true);
-
-      const response = await api.post(
-        `${ATTENDANCE_API}/submit-attendence`,
-        {
-          class_section_id: classSectionId,
-          attendance_date: selectedDate,
-          attendance,
-        },
-      );
-
-      setHasExistingAttendance(true);
-      setSuccessMessage(
-        typeof response.data?.message === "string"
-          ? response.data.message
-          : hasExistingAttendance
-            ? "Attendance updated successfully."
-            : "Attendance submitted successfully.",
-      );
-    } catch (error: unknown) {
-      console.error("Failed to save attendance:", error);
-      setErrorMessage(
-        getApiErrorMessage(error, "Unable to save attendance. Please try again."),
-      );
+      await api.post(`${API}/submit-attendence`, {
+        class_section_id: sheet.header.class_section_id,
+        attendance_date: date,
+        attendance: students.map((s) => ({ student_id: s.student_id, attended: marks[s.student_id] })),
+      });
+      await Promise.all([loadSheet(sheet.header.class_section_id, date), loadSummary(date)]);
+    } catch {
+      // API client shows the reason; keep the marks on screen.
     } finally {
-      setSubmitting(false);
+      setSaving(false);
     }
   };
 
-  if (initialLoading) {
-    return (
-      <div>
-        <Breadcrumb items={[{ label: "Attendance" }]} />
-        <PageHeader
-          title="Student Attendance"
-          description="Take and manage daily student attendance"
-        />
+  const deleteDay = async () => {
+    if (!sheet) return;
+    try {
+      await api.delete(`${API}/class/${sheet.header.class_section_id}`, { params: { date } });
+      await Promise.all([loadSheet(sheet.header.class_section_id, date), loadSummary(date)]);
+    } catch {
+      // API client shows the reason.
+    } finally {
+      setConfirmDelete(false);
+    }
+  };
 
-        <div className="flex min-h-[360px] items-center justify-center rounded-xl border border-border bg-card">
-          <div className="flex flex-col items-center gap-3 text-muted-foreground">
-            <Loader2 className="h-7 w-7 animate-spin text-primary" />
-            <p className="text-sm">Loading attendance data...</p>
+  /* ---------- render ---------- */
+
+  return (
+    <div className="pb-24">
+      <Breadcrumb items={[{ label: "Attendance" }]} />
+      <PageHeader title="Student Attendance" description="Pick a day and a class, mark each student present or absent, then save." />
+
+      {/* Date bar */}
+      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3">
+        <button
+          type="button"
+          onClick={() => go({ date: shiftDay(date, -1) })}
+          className="rounded-lg border border-border p-2 hover:bg-muted"
+          aria-label="Previous day"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+        <label className="relative">
+          <CalendarDays className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="date"
+            value={date}
+            max={today}
+            onChange={(e) => e.target.value && go({ date: e.target.value })}
+            className="h-9 rounded-lg border border-border bg-background pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => go({ date: shiftDay(date, 1) })}
+          disabled={date >= today}
+          className="rounded-lg border border-border p-2 hover:bg-muted disabled:opacity-40"
+          aria-label="Next day"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+        {date !== today && (
+          <button type="button" onClick={() => go({ date: today })} className="text-sm font-medium text-primary hover:underline">
+            Today
+          </button>
+        )}
+        <span className="text-sm font-medium text-foreground">{longDate(date)}</span>
+        {isWeeklyOff && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700"
+            title="Set in Settings → Academic"
+          >
+            <AlertTriangle className="h-3.5 w-3.5" /> Weekly off ({dayName.charAt(0).toUpperCase() + dayName.slice(1)})
+          </span>
+        )}
+      </div>
+
+      {/* School overview */}
+      <DayOverview
+        summary={summary}
+        loading={summaryLoading}
+        classes={classes}
+        allowed={allowed}
+        selectedId={classSectionId}
+        loadingId={switching ? classSectionId : null}
+        onPick={(id) => {
+          go({ classSectionId: id });
+          requestAnimationFrame(() => sheetRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+        }}
+      />
+      <div ref={sheetRef} className="scroll-mt-20" />
+
+      {/* Sheet */}
+      {!classSectionId ? (
+        <div className="grid min-h-60 place-items-center rounded-xl border border-dashed border-border bg-card p-8 text-center">
+          <div>
+            <ClipboardCheck className="mx-auto h-9 w-9 text-primary" />
+            <h2 className="mt-3 font-semibold text-foreground">Pick a class above</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Amber sections still need attendance for this day.</p>
           </div>
         </div>
+      ) : switching || (sheetLoading && !sheet) ? (
+        <SheetLoader label={classLabel(classSectionId)} />
+      ) : sheet ? (
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border p-4">
+            <div>
+              <h2 className="text-lg font-semibold text-foreground">
+                {sheet.header.class_name} · Section {sheet.header.section_name}
+                {sheet.header.stream && <span className="ml-2 text-sm font-normal text-muted-foreground">({sheet.header.stream})</span>}
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Class teacher: {sheet.header.class_teacher ?? "not set"} · {plural(students.length, "student")}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {sheet.header.marked_at
+                  ? `Saved by ${sheet.header.marked_by ?? "someone"} at ${sheet.header.marked_at.slice(11)}${
+                      sheet.header.marked_at.slice(0, 10) !== date ? ` on ${sheet.header.marked_at.slice(0, 10)}` : ""
+                    }`
+                  : "Not saved for this day yet"}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-4 text-center text-sm">
+              <Stat label="Present" value={present} tone="text-emerald-700" />
+              <Stat label="Absent" value={absent} tone="text-rose-700" />
+              <Stat label="Not marked" value={unmarked} tone={unmarked ? "text-amber-700" : "text-muted-foreground"} />
+              <Stat label="Attendance" value={students.length && !unmarked ? `${Math.round((present / students.length) * 100)}%` : "—"} tone="text-foreground" />
+            </div>
+          </div>
+
+          {readOnly && (
+            <div className="flex items-center gap-2 border-b border-border bg-muted/40 px-4 py-2 text-sm text-muted-foreground">
+              <Lock className="h-4 w-4" /> View only: {sheet.read_only_reason}
+            </div>
+          )}
+
+          {students.length === 0 ? (
+            <div className="flex min-h-48 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground">
+              <Users className="h-8 w-8" />
+              No active students are enrolled in this section this session.
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-col gap-3 border-b border-border p-3 lg:flex-row lg:items-center">
+                <div className="relative w-full lg:max-w-xs">
+                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search name, code or roll no..."
+                    className="h-9 w-full rounded-lg bg-muted pl-9 pr-4 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <input type="checkbox" checked={onlyAbsent} onChange={(e) => setOnlyAbsent(e.target.checked)} /> Show absent only
+                </label>
+                {!readOnly && (
+                  <div className="flex flex-wrap gap-2 lg:ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => markAll("present")}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-sm font-medium text-emerald-700 hover:bg-emerald-100"
+                    >
+                      <CheckCircle2 className="h-4 w-4" /> All present
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMarks(saved)}
+                      disabled={!dirty}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-4 w-4" /> Undo changes
+                    </button>
+                    {alreadySaved && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(true)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-4 w-4" /> Delete this day
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <ul className="divide-y divide-border">
+                {visible.map((s) => {
+                  const status = marks[s.student_id];
+                  const changed = saved[s.student_id] !== status;
+                  const photo = getProfileImageUrl(s.profile_image);
+                  return (
+                    <li
+                      key={s.student_id}
+                      className={`flex flex-wrap items-center gap-3 px-4 py-2.5 ${status === "absent" ? "bg-rose-50/50" : ""}`}
+                    >
+                      <span
+                        className="w-11 shrink-0 text-center text-sm font-semibold tabular-nums text-[#1a1d70]"
+                        title={s.roll_no ? `Roll ${s.roll_no}` : "No roll number"}
+                      >
+                        <span className="block text-[9px] font-medium uppercase leading-none text-muted-foreground">Roll</span>
+                        {s.roll_no ?? "—"}
+                      </span>
+                      {photo ? (
+                        <img src={photo} alt="" className="h-9 w-9 rounded-full object-cover" />
+                      ) : (
+                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#eef0fd] text-sm font-semibold text-[#1a1d70]">
+                          {s.first_name.charAt(0).toUpperCase()}
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-foreground">
+                          {fullName(s)}
+                          {changed && <span className="ml-2 text-[11px] font-normal text-amber-700">changed</span>}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{s.student_code}</p>
+                      </div>
+                      <div className="flex gap-1.5">
+                        {(["present", "absent"] as Status[]).map((option) => {
+                          const on = status === option;
+                          const Icon = option === "present" ? CheckCircle2 : XCircle;
+                          const onTone = option === "present" ? "border-emerald-500 bg-emerald-500 text-white" : "border-rose-500 bg-rose-500 text-white";
+                          const offTone =
+                            option === "present"
+                              ? "hover:border-emerald-400 hover:text-emerald-700"
+                              : "hover:border-rose-400 hover:text-rose-700";
+                          return (
+                            <button
+                              key={option}
+                              type="button"
+                              aria-pressed={on}
+                              disabled={readOnly}
+                              onClick={() => setMarks((m) => ({ ...m, [s.student_id]: option }))}
+                              className={`inline-flex h-9 w-24 items-center justify-center gap-1.5 rounded-lg border text-sm font-medium transition disabled:cursor-not-allowed ${
+                                on ? onTone : `border-border bg-background text-muted-foreground ${readOnly ? "" : offTone}`
+                              }`}
+                            >
+                              <Icon className="h-4 w-4" />
+                              {option === "present" ? "Present" : "Absent"}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </li>
+                  );
+                })}
+                {visible.length === 0 && (
+                  <li className="p-6 text-center text-sm text-muted-foreground">{onlyAbsent ? "No one is marked absent." : "No student matches the search."}</li>
+                )}
+              </ul>
+            </>
+          )}
+        </div>
+      ) : null}
+
+      {/* Save bar */}
+      {sheet && !readOnly && students.length > 0 && (dirty || !alreadySaved) && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/95 px-4 py-3 shadow-lg backdrop-blur lg:left-64">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+            <p className="text-sm text-foreground">
+              {unmarked > 0 ? (
+                <span className="text-amber-700">{plural(unmarked, "student")} still to mark</span>
+              ) : (
+                <>
+                  {present} present, {absent} absent · <span className="text-muted-foreground">{alreadySaved ? "unsaved changes" : "not saved yet"}</span>
+                </>
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={() => void save()}
+              disabled={saving || unmarked > 0}
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              {alreadySaved ? "Save changes" : "Save attendance"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <ConfirmModal
+        isOpen={!!pendingSwitch}
+        onClose={() => setPendingSwitch(null)}
+        onConfirm={() => {
+          if (pendingSwitch) {
+            setMarks(saved);
+            setDate(pendingSwitch.date);
+            setClassSectionId(pendingSwitch.classSectionId);
+          }
+          setPendingSwitch(null);
+        }}
+        title="Discard unsaved attendance?"
+        description="You have marks on this sheet that are not saved. Leave without saving?"
+        confirmLabel="Discard"
+        variant="danger"
+      />
+
+      <ConfirmModal
+        isOpen={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={deleteDay}
+        title="Delete this day's attendance"
+        description={
+          sheet
+            ? `Remove all saved attendance for ${sheet.header.class_name}-${sheet.header.section_name} on ${longDate(date)}? ${
+                isAdmin ? "" : "Only do this if it was taken by mistake."
+              }`
+            : ""
+        }
+        confirmLabel="Delete"
+        variant="danger"
+      />
+    </div>
+  );
+}
+
+type OverviewFilter = "all" | "todo" | "done";
+
+function DayOverview({
+  summary,
+  loading,
+  classes,
+  allowed,
+  selectedId,
+  loadingId,
+  onPick,
+}: {
+  summary: Summary | null;
+  loading: boolean;
+  classes: [string, SummaryClass[]][];
+  allowed: Set<number> | null;
+  selectedId: number | null;
+  loadingId: number | null;
+  onPick: (id: number) => void;
+}) {
+  const [filter, setFilter] = useState<OverviewFilter>("all");
+  const [collapsed, setCollapsed] = useState(() => sessionStorage.getItem("attendanceOverviewCollapsed") === "1");
+
+  useEffect(() => {
+    sessionStorage.setItem("attendanceOverviewCollapsed", collapsed ? "1" : "0");
+  }, [collapsed]);
+
+  if (loading && !summary) {
+    return (
+      <div className="mb-4 flex items-center gap-2 rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading classes…
       </div>
     );
   }
+  if (!summary) {
+    return <div className="mb-4 rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">Could not load the class list.</div>;
+  }
+
+  const mine = (c: SummaryClass) => !allowed || allowed.has(c.class_section_id);
+  const withStudents = summary.by_class.filter((c) => c.enrolled > 0 && mine(c));
+  const done = withStudents.filter((c) => c.marked);
+  const todo = withStudents.filter((c) => !c.marked);
+  const pct = withStudents.length ? Math.round((done.length / withStudents.length) * 100) : 0;
+  const studentsLeft = todo.reduce((sum, c) => sum + c.enrolled, 0);
+
+  // Next section still to mark, after the one that is open (wraps around).
+  const order = summary.by_class.filter((c) => c.enrolled > 0 && mine(c)).map((c) => c.class_section_id);
+  const start = selectedId ? order.indexOf(selectedId) : -1;
+  const nextTodo = [...order.slice(start + 1), ...order.slice(0, start + 1)].find((id) => todo.some((c) => c.class_section_id === id));
+
+  const shown = classes
+    .map(([name, sections]) => [
+      name,
+      sections.filter((c) => (filter === "all" ? true : filter === "done" ? c.marked && c.enrolled > 0 : !c.marked && c.enrolled > 0)),
+    ] as [string, SummaryClass[]])
+    .filter(([, sections]) => sections.length > 0);
+
+  const tabs: { value: OverviewFilter; label: string; count: number }[] = [
+    { value: "all", label: "All", count: summary.by_class.length },
+    { value: "todo", label: "Needs attendance", count: todo.length },
+    { value: "done", label: "Done", count: done.length },
+  ];
 
   return (
-    <div className="space-y-6">
-      <Breadcrumb items={[{ label: "Attendance" }]} />
-
-      <PageHeader
-        title="Student Attendance"
-        description="Take and manage daily student attendance"
-      />
-
-      <div className="rounded-xl border border-border bg-card">
-        <div className="border-b border-border px-5 py-4">
-          <div className="flex items-center gap-2">
-            <ClipboardCheck className="h-5 w-5 text-primary" />
-            <h2 className="font-semibold text-foreground">Take Attendance</h2>
+    <div className="mb-4 overflow-hidden rounded-xl border border-border bg-card">
+      {/* Progress + numbers */}
+      <div className="flex flex-col gap-4 p-4 lg:flex-row lg:items-center">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline justify-between gap-3">
+            <p className="text-sm font-semibold text-foreground">
+              {done.length} of {withStudents.length} sections marked
+              {allowed && <span className="ml-1 font-normal text-muted-foreground">(your classes)</span>}
+            </p>
+            <span className="text-xs text-muted-foreground">{pct}%</span>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Select a date, class, and section. The logged-in admin or teacher is recorded
-            automatically by the backend.
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
+            <div className={`h-full rounded-full ${pct === 100 ? "bg-emerald-500" : "bg-[#4a4ebd]"}`} style={{ width: `${pct}%` }} />
+          </div>
+          <p className="mt-1.5 text-xs text-muted-foreground">
+            {todo.length === 0
+              ? "Every section is done for this day."
+              : `${plural(todo.length, "section")} left · ${plural(studentsLeft, "student")} still to mark`}
           </p>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-3">
-          <div>
-            <label
-              htmlFor="attendance-date"
-              className="mb-1.5 block text-sm font-medium text-foreground"
+        <div className="grid grid-cols-3 gap-2 sm:gap-3">
+          <MiniTile label="Present" value={summary.totals.present} tone="bg-emerald-50 text-emerald-700" />
+          <MiniTile label="Absent" value={summary.totals.absent} tone="bg-rose-50 text-rose-700" />
+          <MiniTile label="Attendance" value={summary.totals.rate === null ? "—" : `${summary.totals.rate}%`} tone="bg-[#eef0fd] text-[#1a1d70]" />
+        </div>
+
+        <div className="flex gap-2 lg:flex-col">
+          {nextTodo && (
+            <button
+              type="button"
+              onClick={() => onPick(nextTodo)}
+              className="inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
             >
-              Attendance Date
-            </label>
-
-            <div className="relative">
-              <CalendarDays className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <input
-                id="attendance-date"
-                type="date"
-                value={selectedDate}
-                max={today}
-                onChange={(event) => setSelectedDate(event.target.value)}
-                disabled={submitting}
-                className="h-10 w-full rounded-lg border border-border bg-background pl-9 pr-3 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="attendance-class"
-              className="mb-1.5 block text-sm font-medium text-foreground"
-            >
-              Class
-            </label>
-
-            <div className="relative">
-              <Users className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <select
-                id="attendance-class"
-                value={selectedClassId}
-                onChange={(event) => {
-                  setSelectedClassId(event.target.value);
-                  setSelectedSectionId("");
-                }}
-                disabled={submitting}
-                className="h-10 w-full appearance-none rounded-lg border border-border bg-background pl-9 pr-9 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <option value="">Select class</option>
-                {classOptions.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="attendance-section"
-              className="mb-1.5 block text-sm font-medium text-foreground"
-            >
-              Section
-            </label>
-
-            <div className="relative">
-              <Users className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <select
-                id="attendance-section"
-                value={selectedSectionId}
-                onChange={(event) => setSelectedSectionId(event.target.value)}
-                disabled={!selectedClassId || submitting}
-                className="h-10 w-full appearance-none rounded-lg border border-border bg-background pl-9 pr-9 text-sm text-foreground outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                <option value="">
-                  {selectedClassId ? "Select section" : "Select class first"}
-                </option>
-                {sectionOptions.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            </div>
-          </div>
+              Next unmarked <ChevronRight className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setCollapsed((v) => !v)}
+            className="inline-flex h-9 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-border px-3 text-sm font-medium text-muted-foreground hover:bg-muted"
+          >
+            {collapsed ? "Show classes" : "Hide classes"}
+          </button>
         </div>
       </div>
 
-      {errorMessage && (
-        <div
-          role="alert"
-          className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive"
-        >
-          {errorMessage}
-        </div>
-      )}
-
-      {successMessage && (
-        <div
-          role="status"
-          className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-400"
-        >
-          {successMessage}
-        </div>
-      )}
-
-      {hasExistingAttendance && selectedClassSectionId && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
-          Attendance already exists for this class and date. Saving again will
-          update the existing records.
-        </div>
-      )}
-
-      {selectedClassSectionId && classStudents.length > 0 && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <SummaryCard
-            icon={<Users className="h-5 w-5" />}
-            label="Total Students"
-            value={classStudents.length}
-            hint="Students in selected class"
-          />
-          <SummaryCard
-            icon={<CheckCircle2 className="h-5 w-5" />}
-            label="Present"
-            value={presentCount}
-            hint={`${attendancePercentage}% attendance`}
-            tone="success"
-          />
-          <SummaryCard
-            icon={<XCircle className="h-5 w-5" />}
-            label="Absent"
-            value={absentCount}
-            hint={`${absentCount} marked absent`}
-            tone="danger"
-          />
-          <SummaryCard
-            icon={<ClipboardCheck className="h-5 w-5" />}
-            label="Not Marked"
-            value={notMarkedCount}
-            hint={`${markedCount}/${classStudents.length} completed`}
-            tone="warning"
-          />
-        </div>
-      )}
-
-      {!selectedClassSectionId && (
-        <div className="rounded-xl border border-border bg-card">
-          <EmptyPanel
-            icon={<ClipboardCheck className="h-7 w-7" />}
-            title="Select a class"
-            description="Choose a class and section above to load its students."
-          />
-        </div>
-      )}
-
-      {selectedClassSectionId && attendanceLoading && (
-        <div className="rounded-xl border border-border bg-card">
-          <div className="flex min-h-[240px] items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="h-5 w-5 animate-spin" />
-            Loading existing attendance...
-          </div>
-        </div>
-      )}
-
-      {selectedClassSectionId &&
-        !attendanceLoading &&
-        classStudents.length === 0 && (
-          <div className="rounded-xl border border-border bg-card">
-            <EmptyPanel
-              icon={<Users className="h-7 w-7" />}
-              title="No students found"
-              description="There are no active students assigned to this class and section."
-            />
-          </div>
-        )}
-
-      {selectedClassSectionId &&
-        !attendanceLoading &&
-        classStudents.length > 0 && (
-          <div className="overflow-hidden rounded-xl border border-border bg-card">
-            <div className="flex flex-col gap-3 border-b border-border p-4 lg:flex-row lg:items-center lg:justify-between">
-              <div className="relative w-full lg:max-w-sm">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search student, code or roll..."
-                  className="h-9 w-full rounded-lg bg-muted pl-9 pr-4 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-primary/30"
-                />
-              </div>
-
-              <div className="flex flex-wrap gap-2">
+      {!collapsed && (
+        <div className="border-t border-border bg-muted/20 p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+              {tabs.map((t) => (
                 <button
+                  key={t.value}
                   type="button"
-                  onClick={() => markAll("present")}
-                  disabled={submitting}
-                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 text-sm font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-400"
+                  onClick={() => setFilter(t.value)}
+                  className={`rounded-md px-3 py-1 text-xs font-medium ${
+                    filter === t.value ? "bg-[#1a1d70] text-white" : "text-muted-foreground hover:text-foreground"
+                  }`}
                 >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Mark All Present
+                  {t.label} <span className="opacity-70">{t.count}</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => markAll("absent")}
-                  disabled={submitting}
-                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 text-sm font-medium text-rose-700 transition hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-400"
-                >
-                  <XCircle className="h-4 w-4" />
-                  Mark All Absent
-                </button>
-
-                <button
-                  type="button"
-                  onClick={clearAttendance}
-                  disabled={submitting}
-                  className="inline-flex h-9 items-center gap-2 rounded-lg border border-border px-3 text-sm font-medium text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:opacity-50"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  Clear
-                </button>
-              </div>
+              ))}
             </div>
-
-            <div className="hidden grid-cols-[80px_minmax(240px,1fr)_150px_280px] border-b border-border bg-muted/40 px-5 py-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground md:grid">
-              <div>Roll</div>
-              <div>Student</div>
-              <div>Student Code</div>
-              <div>Attendance</div>
+            <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Done</span>
+              <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" /> Needs attendance</span>
+              <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-300" /> No students</span>
             </div>
+          </div>
 
-            <div className="divide-y divide-border">
-              {filteredStudents.map((student) => {
-                const studentId = toPositiveInteger(student.id);
-                if (!studentId) return null;
-
-                const currentStatus = attendanceMap[studentId];
-                const name = getStudentName(student);
-
+          {shown.length === 0 ? (
+            <p className="py-4 text-center text-sm text-muted-foreground">
+              {filter === "todo" ? "Nothing left to mark for this day. 🎉" : "No sections marked yet for this day."}
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+              {shown.map(([className, sections]) => {
+                const all = classes.find(([n]) => n === className)?.[1] ?? sections;
+                const classDone = all.filter((c) => c.marked && c.enrolled > 0).length;
+                const classTotal = all.filter((c) => c.enrolled > 0).length;
                 return (
-                  <div
-                    key={studentId}
-                    className="grid grid-cols-1 gap-4 px-5 py-4 transition hover:bg-muted/30 md:grid-cols-[80px_minmax(240px,1fr)_150px_280px] md:items-center md:gap-0"
-                  >
-                    <div>
-                      <span className="mr-2 text-xs font-medium text-muted-foreground md:hidden">
-                        Roll:
-                      </span>
-                      <span className="text-sm font-medium text-foreground">
-                        {getStudentRoll(student)}
-                      </span>
+                  <div key={className} className="rounded-lg border border-border bg-card p-2.5">
+                    <div className="mb-1.5 flex items-baseline justify-between gap-1">
+                      <span className="truncate text-sm font-semibold text-foreground">{className}</span>
+                      {classTotal > 0 && (
+                        <span className={`text-[11px] ${classDone === classTotal ? "text-emerald-700" : "text-muted-foreground"}`}>
+                          {classDone}/{classTotal}
+                        </span>
+                      )}
                     </div>
-
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">
-                        {name.charAt(0).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium text-foreground">
-                          {name}
-                        </p>
-                        {student.admission_number && (
-                          <p className="text-xs text-muted-foreground">
-                            Admission: {student.admission_number}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="text-sm text-muted-foreground">
-                      <span className="mr-2 text-xs font-medium md:hidden">
-                        Code:
-                      </span>
-                      {student.student_code || studentId}
-                    </div>
-
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        aria-pressed={currentStatus === "present"}
-                        disabled={submitting}
-                        onClick={() =>
-                          setStudentAttendance(studentId, "present")
-                        }
-                        className={`inline-flex h-9 min-w-[110px] flex-1 items-center justify-center gap-2 rounded-lg border px-3 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                          currentStatus === "present"
-                            ? "border-emerald-500 bg-emerald-500 text-white shadow-sm"
-                            : "border-border bg-background text-muted-foreground hover:border-emerald-500/50 hover:bg-emerald-500/5 hover:text-emerald-600"
-                        }`}
-                      >
-                        <CheckCircle2 className="h-4 w-4" />
-                        Present
-                      </button>
-
-                      <button
-                        type="button"
-                        aria-pressed={currentStatus === "absent"}
-                        disabled={submitting}
-                        onClick={() =>
-                          setStudentAttendance(studentId, "absent")
-                        }
-                        className={`inline-flex h-9 min-w-[100px] flex-1 items-center justify-center gap-2 rounded-lg border px-3 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                          currentStatus === "absent"
-                            ? "border-rose-500 bg-rose-500 text-white shadow-sm"
-                            : "border-border bg-background text-muted-foreground hover:border-rose-500/50 hover:bg-rose-500/5 hover:text-rose-600"
-                        }`}
-                      >
-                        <XCircle className="h-4 w-4" />
-                        Absent
-                      </button>
+                    <div className="flex flex-wrap gap-1">
+                      {sections.map((c) => {
+                        const selected = c.class_section_id === selectedId;
+                        const canOpen = mine(c);
+                        const tone =
+                          c.enrolled === 0
+                            ? "border-slate-200 bg-slate-50 text-slate-500"
+                            : c.marked
+                              ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                              : "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100";
+                        return (
+                          <button
+                            key={c.class_section_id}
+                            type="button"
+                            onClick={() => onPick(c.class_section_id)}
+                            title={
+                              c.enrolled === 0
+                                ? "No students in this section"
+                                : c.marked
+                                  ? `${c.present} present, ${c.absent} absent of ${c.enrolled}`
+                                  : `Needs attendance · ${plural(c.enrolled, "student")}`
+                            }
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold transition ${tone} ${
+                              selected ? "ring-2 ring-[#1a1d70] ring-offset-1" : ""
+                            } ${canOpen ? "" : "opacity-40"}`}
+                          >
+                            <span className="max-w-[90px] truncate">{c.section_name}</span>
+                            {c.class_section_id === loadingId ? (
+                              <Loader2 className="h-3 w-3 animate-spin" aria-label="Loading" />
+                            ) : (
+                              <span className="font-normal">
+                                {c.enrolled === 0 ? "—" : c.marked ? `✓ ${Math.round(c.rate ?? 0)}%` : "Mark"}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 );
               })}
             </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
-            {filteredStudents.length === 0 && (
-              <EmptyPanel
-                icon={<Search className="h-7 w-7" />}
-                title="No matching students"
-                description="No student matches the current search."
-              />
-            )}
+function MiniTile({ label, value, tone }: { label: string; value: number | string; tone: string }) {
+  return (
+    <div className={`min-w-[84px] rounded-lg px-3 py-2 text-center ${tone}`}>
+      <p className="text-lg font-bold leading-tight">{value}</p>
+      <p className="text-[11px] opacity-80">{label}</p>
+    </div>
+  );
+}
 
-            <div className="flex flex-col gap-4 border-t border-border bg-muted/20 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <p className="text-sm font-medium text-foreground">
-                  {markedCount} of {classStudents.length} students marked
-                </p>
-                {notMarkedCount > 0 && (
-                  <p className="mt-0.5 text-xs text-amber-600">
-                    {notMarkedCount} student{notMarkedCount === 1 ? "" : "s"}{" "}
-                    remaining
-                  </p>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void submitAttendance()}
-                disabled={
-                  submitting ||
-                  attendanceLoading ||
-                  markedCount !== classStudents.length
-                }
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-5 text-sm font-medium text-primary-foreground shadow-sm transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {submitting ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Saving...
-                  </>
-                ) : (
-                  <>
-                    <Save className="h-4 w-4" />
-                    {hasExistingAttendance
-                      ? "Update Attendance"
-                      : "Submit Attendance"}
-                  </>
-                )}
-              </button>
+function SheetLoader({ label }: { label: string }) {
+  return (
+    <div className="overflow-hidden rounded-xl border border-border bg-card" aria-busy="true" aria-live="polite">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
+        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <Loader2 className="h-5 w-5 animate-spin text-primary" />
+          Loading students{label ? ` of ${label}` : ""}…
+        </div>
+        <div className="flex gap-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="space-y-1.5">
+              <div className="h-5 w-10 animate-pulse rounded bg-muted" />
+              <div className="h-3 w-14 animate-pulse rounded bg-muted" />
             </div>
-          </div>
-        )}
+          ))}
+        </div>
+      </div>
+      <ul className="divide-y divide-border">
+        {Array.from({ length: 6 }, (_, i) => (
+          <li key={i} className="flex items-center gap-3 px-4 py-3">
+            <div className="h-9 w-9 animate-pulse rounded-full bg-muted" />
+            <div className="flex-1 space-y-1.5">
+              <div className="h-3.5 animate-pulse rounded bg-muted" style={{ width: `${40 - (i % 3) * 8}%` }} />
+              <div className="h-3 w-20 animate-pulse rounded bg-muted" />
+            </div>
+            <div className="h-8 w-40 animate-pulse rounded-lg bg-muted" />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: number | string; tone: string }) {
+  return (
+    <div>
+      <p className={`text-xl font-bold leading-tight ${tone}`}>{value}</p>
+      <p className="text-[11px] text-muted-foreground">{label}</p>
     </div>
   );
 }

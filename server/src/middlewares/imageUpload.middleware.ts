@@ -21,6 +21,9 @@ export interface ImageUploadOptions {
   maxBytes: number;
   /** Used in error messages, e.g. "Logo" or "Photo". */
   label: string;
+  /** Allowed types (mime -> stored extension) and how to name them in errors. Defaults to JPG, PNG, WEBP. */
+  types?: Record<string, string>;
+  typesLabel?: string;
 }
 
 /**
@@ -28,6 +31,8 @@ export interface ImageUploadOptions {
  * generated on the server, and bad files come back as a 400 with a readable message.
  */
 export const createImageUpload = (options: ImageUploadOptions) => {
+  const types = options.types ?? EXTENSION_BY_MIME;
+  const typesLabel = options.typesLabel ?? "JPG, PNG and WEBP";
   const dir = path.join(process.cwd(), "uploads", options.folder);
   const publicPrefix = `/uploads/${options.folder}/`;
 
@@ -39,14 +44,14 @@ export const createImageUpload = (options: ImageUploadOptions) => {
     storage: multer.diskStorage({
       destination: (_req, _file, callback) => callback(null, dir),
       filename: (_req, file, callback) => {
-        const extension = EXTENSION_BY_MIME[file.mimetype] ?? "";
+        const extension = types[file.mimetype] ?? "";
         callback(null, `${options.filePrefix}-${Date.now()}-${crypto.randomUUID()}${extension}`);
       },
     }),
     limits: { fileSize: options.maxBytes },
     fileFilter: (_req, file, callback) => {
-      if (!EXTENSION_BY_MIME[file.mimetype]) {
-        return callback(new Error("Only JPG, PNG and WEBP images are allowed"));
+      if (!types[file.mimetype]) {
+        return callback(new Error(`Only ${typesLabel} images are allowed`));
       }
       callback(null, true);
     },

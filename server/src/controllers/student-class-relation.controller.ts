@@ -5,7 +5,9 @@ import {
   StudentClassRelationStatusFilter,
   StudentClassRelationUpdatePayload,
   DuplicateStudentEnrollmentError,
-  InvalidStudentClassReferenceError,
+    InvalidStudentClassReferenceError,
+  RollNumberTakenError,
+  MAX_ROLL_NO,
 } from "../models/student-class-relation.model.js";
 import { catchAsync } from "../utils/catchAsync.js";
 import { AppError } from "../utils/AppError.js";
@@ -29,6 +31,11 @@ const handleKnownModelErrors = (
   error: unknown,
   next: NextFunction,
 ): void => {
+    if (error instanceof RollNumberTakenError) {
+    next(new AppError(error.message, 409));
+    return;
+  }
+
   if (error instanceof DuplicateStudentEnrollmentError) {
     next(new AppError(error.message, 409));
     return;
@@ -40,6 +47,19 @@ const handleKnownModelErrors = (
   }
 
   next(error);
+};
+
+/**
+ * Reads an optional roll number. undefined = not given (server picks one);
+ * throws AppError for anything that isn't a whole number 1–MAX_ROLL_NO.
+ */
+const readRollNo = (value: unknown): number | undefined => {
+  if (value === undefined || value === null || value === "") return undefined;
+  const roll = Number(value);
+  if (!Number.isInteger(roll) || roll < 1 || roll > MAX_ROLL_NO) {
+    throw new AppError(`Roll number must be a whole number from 1 to ${MAX_ROLL_NO}.`, 400);
+  }
+  return roll;
 };
 
 export class StudentClassRelationController {
@@ -95,15 +115,18 @@ export class StudentClassRelationController {
         return next(new AppError("Class & section is required.", 400));
       }
 
+            const rollNo = readRollNo(req.body.roll_no);
+
       try {
         const relation = await StudentClassRelationModel.create({
           student_id: studentId,
           class_section_id: classSectionId,
+          roll_no: rollNo,
         });
 
         res.status(201).json({
           success: true,
-          message: "Student enrolled successfully.",
+                    message: relation.roll_no ? `Student enrolled with roll ${relation.roll_no}.` : "Student enrolled. No roll number yet: set one with Edit.",
           data: relation,
         });
       } catch (error) {
@@ -120,20 +143,26 @@ export class StudentClassRelationController {
         return next(new AppError("Invalid relation ID.", 400));
       }
 
-      const { class_section_id } =
+            const { class_section_id } =
         req.body as StudentClassRelationUpdatePayload;
 
-      const classSectionId = Number(class_section_id);
+      const classSectionId =
+        class_section_id === undefined || class_section_id === null || (class_section_id as unknown) === ""
+          ? undefined
+          : Number(class_section_id);
+      const rollNo = readRollNo(req.body.roll_no);
 
-      if (!classSectionId || Number.isNaN(classSectionId)) {
-        return next(
-          new AppError("class_section_id is required to update relation.", 400),
-        );
+      if (classSectionId !== undefined && (!classSectionId || Number.isNaN(classSectionId))) {
+        return next(new AppError("Invalid class & section.", 400));
+      }
+      if (classSectionId === undefined && rollNo === undefined) {
+        return next(new AppError("Nothing to update: send a class & section or a roll number.", 400));
       }
 
       try {
         const relation = await StudentClassRelationModel.update(id, {
           class_section_id: classSectionId,
+          roll_no: rollNo,
         });
 
         if (!relation) {
@@ -142,8 +171,31 @@ export class StudentClassRelationController {
 
         res.status(200).json({
           success: true,
-          message: "Student class relation updated successfully.",
+                    message: `Saved. Roll ${relation.roll_no ?? "—"} in ${relation.class_name} ${relation.section_name}.`,
           data: relation,
+        });
+      } catch (error) {
+        handleKnownModelErrors(error, next);
+      }
+    },
+  );
+
+    static renumber = catchAsync(
+    async (req: Request, res: Response, next: NextFunction) => {
+      const classSectionId = Number(req.params.classSectionId);
+
+      if (!classSectionId || Number.isNaN(classSectionId)) {
+        return next(new AppError("Invalid class & section.", 400));
+      }
+
+      try {
+        const count = await StudentClassRelationModel.renumberSection(classSectionId);
+        res.status(200).json({
+          success: true,
+          message: count
+            ? `Renumbered ${count} student${count === 1 ? "" : "s"} A–Z (roll 1 to ${count}).`
+            : "No students in this section to number.",
+          data: { count },
         });
       } catch (error) {
         handleKnownModelErrors(error, next);

@@ -17,6 +17,11 @@ router.get("/get-student-class-relations", StudentClassRelationController.getAll
 router.get("/get-student-class-relation/:id", StudentClassRelationController.getById);
 router.post("/add-student-class-relation", adminOnly, StudentClassRelationController.create);
 router.post("/update-student-class-relation", adminOnly, StudentClassRelationController.update);
+router.post(
+  "/renumber-rolls/:classSectionId",
+  adminOnly,
+  StudentClassRelationController.renumber,
+);
 router.delete("/delete-student-class-relation/:id", adminOnly, StudentClassRelationController.delete);
 router.patch("/restore-student-class-relation/:id", adminOnly, StudentClassRelationController.restore);
 router.delete(

@@ -13,6 +13,7 @@ router.use(isAuthenticated);
 
 
 router.get("/get-routines", ClassRoutineController.getAll);
+router.get("/teacher-options", authorizeRoles("admin"), ClassRoutineController.teacherOptions);
 router.get("/get-routine/:id", ClassRoutineController.getOne);
 
 

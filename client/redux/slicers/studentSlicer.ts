@@ -7,10 +7,11 @@ export interface StudentClassSnapshot {
   class_name: string;
   section_id: number;
   section_name: string;
-  section_stream?: string | null;
+    section_stream?: string | null;
   teacher_id: number | null;
   teacher_name: string;
   academic_year_id: number;
+  roll_no?: number | null;
 }
 
 /** student_meta is a dynamic key/value store — whatever keys were saved for this student. */
@@ -29,6 +30,8 @@ export interface Student {
   class_section_id: 1;
   class_name: "1";
   section_name: "A";
+  /** Roll in the current session's class-section. */
+  roll_no?: number | null;
 
   meta: StudentMeta;
   current_class?: StudentClassSnapshot | null;

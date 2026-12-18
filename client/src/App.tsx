@@ -22,12 +22,14 @@ import Subjects from "./pages/Subjects";
 import Timetable from "./pages/Timetable";
 import NoticeBoard from "./pages/NoticeBoard";
 import Settings from "./pages/Settings";
+import IdCards from "./pages/IdCards";
 import Profile from "./pages/Profile";
 import { MainLayout } from "./components/layout/MainLayout";
 import NotFound from "./pages/NotFound";
 import { Provider } from "react-redux";
 import { store } from "../redux/store";
 import AuthInitializer from "./components/common/AuthInitializer";
+import BrandingHead from "./components/common/BrandingHead";
 import ComingSoon from "./components/common/ommingSoon";
 import ClassSectionRelation from "./pages/ClassSectionRelation";
 import Streams from "./pages/Stream";
@@ -53,6 +55,7 @@ function App() {
         client={queryClient}
       >
         <Toaster richColors closeButton position="top-right" />
+        <BrandingHead />
         <AuthInitializer>
 
           <BrowserRouter>
@@ -118,6 +121,7 @@ function App() {
                   <Route path="academic-sessions" element={<AcademicSession />} />
                   <Route path="student-class" element={<StudentClassRelation />} />
                   <Route path="teachers" element={<Teachers />} />
+                  <Route path="id-cards" element={<IdCards />} />
                   <Route path="fees" element={<ComingSoon />} />
                   <Route path="section" element={<Section />} />
                   <Route path="class-section-relation" element={<ClassSectionRelation />} />

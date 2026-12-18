@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Search } from "lucide-react";
+import { ListOrdered, Plus, Search } from "lucide-react";
 import { toast } from "sonner";
 
 import api from "@/lib/api";
@@ -29,7 +29,8 @@ type StudentClassRelationItem = {
   id: number;
   student_id: number;
   student_name: string;
-  student_code: string;
+    student_code: string;
+  roll_no: number | null;
 
   class_section_id: number;
   class_id: number;
@@ -67,6 +68,7 @@ type ClassSectionOption = {
 };
 
 type StudentClassRelationTableRow = StudentClassRelationItem & {
+  roll_display: string;
   class_section_name: string;
   display_teacher_name: string;
 };
@@ -79,6 +81,7 @@ const statusTabs: StatusTabOption<StudentClassRelationStatusFilter>[] = [
 ];
 
 const columns: Column[] = [
+    { key: "roll_display", label: "Roll", width: "70px" },
   { key: "student_code", label: "Student Code" },
   { key: "student_name", label: "Student", type: "avatar-text" },
   { key: "class_section_name", label: "Class & Section" },
@@ -88,8 +91,16 @@ const columns: Column[] = [
 function describeRelation(item: StudentClassRelationItem | null): string {
   if (!item) return "";
 
-  return `${item.student_name} (${item.student_code}) - Class ${item.class_name}, Section ${item.section_name}`;
+    return `${item.student_name} (${item.student_code}) - Class ${item.class_name}, Section ${item.section_name}${
+    item.roll_no ? `, Roll ${item.roll_no}` : ""
+  }`;
 }
+
+/** Empty roll field means "let the server pick" (sent as undefined, i.e. left out). */
+const rollValue = (value: unknown): number | undefined => {
+  const text = String(value ?? "").trim();
+  return text ? Number(text) : undefined;
+};
 
 export default function StudentClassRelation() {
   const { getStudents } = useStudent();
@@ -122,8 +133,13 @@ export default function StudentClassRelation() {
   const [restoreItem, setRestoreItem] =
     useState<StudentClassRelationItem | null>(null);
 
-  const [permanentDeleteItem, setPermanentDeleteItem] =
+    const [permanentDeleteItem, setPermanentDeleteItem] =
     useState<StudentClassRelationItem | null>(null);
+
+  /** Class-section filter; also the section "Renumber A–Z" works on. */
+  const [sectionFilter, setSectionFilter] = useState("");
+  const [renumberOpen, setRenumberOpen] = useState(false);
+
 
   const itemsPerPage = 10;
 
@@ -155,7 +171,8 @@ export default function StudentClassRelation() {
   }, [statusFilter]);
 
   useEffect(() => {
-    void getStudents("active");
+    // Every active student, not just the first page of 10.
+    void getStudents("active", 1, 1000);
     void getClassSections("all");
   }, []);
 
@@ -215,7 +232,13 @@ export default function StudentClassRelation() {
         label: "Class & Section",
         type: "select",
         required: true,
-        options: classSectionOptions,
+                options: classSectionOptions,
+      },
+      {
+        key: "roll_no",
+        label: "Roll No.",
+        type: "number",
+        placeholder: "Leave empty for the next free roll in the section",
       },
     ],
     [studentOptions, classSectionOptions],
@@ -235,7 +258,13 @@ export default function StudentClassRelation() {
       label: "Class & Section",
       type: "select",
       required: true,
-      options: classSectionOptions,
+            options: classSectionOptions,
+    },
+    {
+      key: "roll_no",
+      label: "Roll No.",
+      type: "number",
+      placeholder: "Leave empty to keep it (next free roll if the class changes)",
     },
   ],
   [studentOptions, classSectionOptions],
@@ -247,8 +276,9 @@ export default function StudentClassRelation() {
         ? ` (${item.section_stream})`
         : "";
 
-      return {
+            return {
         ...item,
+        roll_display: item.roll_no ? String(item.roll_no) : "—",
         class_section_name: `Class ${item.class_name} - Section ${item.section_name}${stream}`,
         display_teacher_name: item.teacher_name || "Not assigned",
       };
@@ -256,12 +286,16 @@ export default function StudentClassRelation() {
   }, [relations]);
 
   const filteredRelations = useMemo(() => {
-    const keyword = search.trim().toLowerCase();
+        const keyword = search.trim().toLowerCase();
+    const inSection = sectionFilter
+      ? tableData.filter((item) => item.class_section_id === Number(sectionFilter))
+      : tableData;
 
-    if (!keyword) return tableData;
+    if (!keyword) return inSection;
 
-    return tableData.filter((item) => {
+    return inSection.filter((item) => {
       return (
+        (/^\d+$/.test(keyword) && String(item.roll_no ?? "") === keyword) ||
         item.student_name.toLowerCase().includes(keyword) ||
         item.student_code.toLowerCase().includes(keyword) ||
         item.class_name.toLowerCase().includes(keyword) ||
@@ -269,7 +303,7 @@ export default function StudentClassRelation() {
         item.display_teacher_name.toLowerCase().includes(keyword)
       );
     });
-  }, [search, tableData]);
+    }, [search, sectionFilter, tableData]);
 
   const totalPages = Math.max(
     1,
@@ -286,8 +320,9 @@ export default function StudentClassRelation() {
       const response = await api.post(
         `${STUDENT_CLASS_RELATION_API}/add-student-class-relation`,
         {
-          student_id: Number(values.student_id),
+                    student_id: Number(values.student_id),
           class_section_id: Number(values.class_section_id),
+          roll_no: rollValue(values.roll_no),
         },
       );
 
@@ -308,8 +343,9 @@ export default function StudentClassRelation() {
       const response = await api.post(
         `${STUDENT_CLASS_RELATION_API}/update-student-class-relation`,
         {
-          id: editItem.id,
+                    id: editItem.id,
           class_section_id: Number(values.class_section_id),
+          roll_no: rollValue(values.roll_no),
         },
       );
 
@@ -381,6 +417,25 @@ export default function StudentClassRelation() {
     }
   };
 
+    const selectedSection = sectionFilter
+    ? classSectionOptions.find((option) => option.value === sectionFilter)
+    : undefined;
+  const sectionCount = sectionFilter
+    ? relations.filter((item) => item.class_section_id === Number(sectionFilter)).length
+    : 0;
+
+  const handleRenumber = async () => {
+    if (!sectionFilter) return;
+    try {
+      // api.ts shows the server's message.
+      await api.post(`${STUDENT_CLASS_RELATION_API}/renumber-rolls/${sectionFilter}`);
+      setRenumberOpen(false);
+      await loadRelations(statusFilter);
+    } catch {
+      // api.ts shows the reason.
+    }
+  };
+
   const findRelationFromRow = (row: Record<string, unknown>) => {
     return relations.find((item) => item.id === Number(row.id));
   };
@@ -389,7 +444,8 @@ export default function StudentClassRelation() {
 
     ? {
        student_id: String(editItem.student_id),
-        class_section_id: String(editItem.class_section_id),
+                class_section_id: String(editItem.class_section_id),
+        roll_no: editItem.roll_no ? String(editItem.roll_no) : "",
       }
     : undefined;
 
@@ -421,7 +477,7 @@ export default function StudentClassRelation() {
 
               <input
                 type="search"
-                placeholder="Search student, class, section..."
+                placeholder="Search student, roll no, class..."
                 value={search}
                 onChange={(event) => {
                   setSearch(event.target.value);
@@ -431,6 +487,34 @@ export default function StudentClassRelation() {
                 data-testid="student-class-relation-search"
               />
             </div>
+
+                        <select
+              value={sectionFilter}
+              onChange={(event) => {
+                setSectionFilter(event.target.value);
+                setPage(1);
+              }}
+              aria-label="Filter by class & section"
+              className="h-9 rounded-lg border border-border bg-background px-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+            >
+              <option value="">All classes & sections</option>
+              {classSectionOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+
+            {sectionFilter && statusFilter === "all" && sectionCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setRenumberOpen(true)}
+                title="Give this section's students roll 1, 2, 3… in A–Z order of name"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border px-3 text-sm font-medium hover:bg-muted"
+              >
+                <ListOrdered className="h-4 w-4" /> Renumber A–Z
+              </button>
+            )}
 
             <StatusTabs
               options={statusTabs}
@@ -531,6 +615,17 @@ export default function StudentClassRelation() {
           deleteItem,
         )}" to trash? You can restore it later.`}
         confirmLabel="Move to Trash"
+      />
+
+            <ConfirmModal
+        isOpen={renumberOpen}
+        onClose={() => setRenumberOpen(false)}
+        onConfirm={handleRenumber}
+        title="Renumber rolls A–Z"
+        description={`Give the ${sectionCount} student${sectionCount === 1 ? "" : "s"} of ${
+          selectedSection?.label ?? "this section"
+        } roll 1 to ${sectionCount} in alphabetical order of name? Rolls you set by hand in this section will be replaced.`}
+        confirmLabel="Renumber"
       />
 
       <ConfirmModal

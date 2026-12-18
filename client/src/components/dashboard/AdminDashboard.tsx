@@ -55,8 +55,9 @@ type StudentRow = {
   student_code?: string;
   first_name?: string;
   last_name?: string | null;
-  class_name?: string;
+    class_name?: string;
   section_name?: string;
+  roll_no?: number | null;
   created_at?: string;
   status?: string;
 };
@@ -396,7 +397,7 @@ export default function AdminDashboard() {
       setFailed(false);
 
       const [studentsR, teachersR, classesR, subjectsR, examsR, noticesR, attendanceR] = await Promise.allSettled([
-        api.get("/student/get-students", { params: { status: "active", page: 1, limit: 5 }, ...quiet }),
+                api.get("/student/get-students", { params: { status: "active", page: 1, limit: 5, sort: "recent" }, ...quiet }),
         api.get("/teacher/get-teachers", { params: { status: "active", page: 1, limit: 5 }, ...quiet }),
         api.get("/class/get-classes", { params: { status: "active" }, ...quiet }),
         api.get("/subjects/get-subjects", { params: { page: 1, limit: 5 }, ...quiet }),
@@ -994,7 +995,7 @@ export default function AdminDashboard() {
             <ul className="-mx-1 divide-y divide-slate-100">
               {data.recentStudents.map((s, i) => {
                 const name = [s.first_name, s.last_name].filter(Boolean).join(" ") || "Unnamed student";
-                const cls = [s.class_name, s.section_name].filter(Boolean).join(" · ");
+                                const cls = [s.class_name, s.section_name, s.roll_no ? `Roll ${s.roll_no}` : ""].filter(Boolean).join(" · ");
                 return (
                   <li key={s.id}>
                     <button

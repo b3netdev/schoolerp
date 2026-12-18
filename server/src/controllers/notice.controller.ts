@@ -276,6 +276,12 @@ export class NoticeController {
         noticeFor = value;
       }
 
+      // Teachers only see notices addressed to teachers, and never the trash.
+      if (req.user?.role !== "admin") {
+        if (status === "trash") throw new AppError("Only admins can view deleted notices.", 403);
+        noticeFor = "teacher";
+      }
+
       const notices = await NoticeModel.findAll(
         academicYearId,
         {
@@ -309,7 +315,7 @@ export class NoticeController {
         academicYearId,
       );
 
-      if (!notice) {
+      if (!notice || (req.user?.role !== "admin" && !notice.notice_for.includes("teacher"))) {
         return next(
           new AppError("Notice not found.", 404),
         );
@@ -332,10 +338,11 @@ export class NoticeController {
         description: sanitizeNoticeDescription(
           req.body.description,
         ),
-        class_ids: parseIdArray(
-          req.body.class_ids,
-          "Class IDs",
-        ),
+        // Optional: an empty list (or none) means every class.
+        class_ids:
+          req.body.class_ids === undefined || req.body.class_ids === null
+            ? []
+            : parseIdArray(req.body.class_ids, "Class IDs"),
       };
 
       if (!payload.title) {
@@ -372,7 +379,7 @@ export class NoticeController {
 
       res.status(201).json({
         status: "success",
-        message: "Notice posted successfully.",
+        message: `Notice "${payload.title}" posted.`,
         data: notice,
       });
     },
@@ -545,7 +552,7 @@ export class NoticeController {
 
       if (!deleted) {
         return next(
-          new AppError("Notice not found.", 404),
+          new AppError("Only notices in the trash can be deleted permanently.", 404),
         );
       }
 

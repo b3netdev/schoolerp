@@ -96,10 +96,17 @@ export const errorHandler = (
 
     field =
       getDuplicateField(postgresError);
-      console.log(field)
+    // Errors raised by our own triggers (e.g. teacher timetable clash) carry
+    // a readable message and no constraint name: keep that message.
+    const raisedByTrigger =
+      !(postgresError as { constraint?: string }).constraint &&
+      typeof postgresError.message === "string" &&
+      postgresError.message.length > 0;
     message = field
       ? `${formatFieldName(field)} already exists`
-      : "Duplicate value already exists";
+      : raisedByTrigger
+        ? postgresError.message
+        : "Duplicate value already exists";
   }
 
   // PostgreSQL foreign-key error

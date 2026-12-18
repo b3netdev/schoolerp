@@ -39,8 +39,10 @@ const useStudent = () => {
     limit = 10,
     classId?: number,
     sectionId?: number,
-    classSectionId?: number,
-    search?: string,
+        classSectionId?: number,
+        search?: string,
+    roll?: { from?: number; to?: number },
+    focusId?: number | null,
   ) => {
     try {
       const result = await api.get("/student/get-students", {
@@ -51,7 +53,10 @@ const useStudent = () => {
           ...(classId ? { class_id: classId } : {}),
           ...(sectionId ? { section_id: sectionId } : {}),
           ...(classSectionId ? { class_section_id: classSectionId } : {}),
-          ...(search?.trim() ? { search: search.trim() } : {}),
+                    ...(search?.trim() ? { search: search.trim() } : {}),
+          ...(roll?.from ? { roll_from: roll.from } : {}),
+                    ...(roll?.to ? { roll_to: roll.to } : {}),
+          ...(focusId ? { focus_id: focusId } : {}),
         },
       });
 

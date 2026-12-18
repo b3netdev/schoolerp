@@ -97,6 +97,78 @@ const validateStartAndEndTime = (startTime: string, endTime: string): void => {
   }
 };
 
+const DAY_NAMES = ["", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+const getLimitedText = (value: unknown, fieldName: string, max: number): string | null => {
+  const text = getNullableText(value);
+  if (text && text.length > max) {
+    throw new AppError(`${fieldName} must be within ${max} characters.`, 400);
+  }
+  return text;
+};
+
+type RoutineCheck = {
+  academicYearId: number;
+  classId: number;
+  sectionId: number;
+  subjectId: number;
+  teacherId: number | null;
+  dayOfWeek: number;
+  startTime: string;
+  endTime: string;
+  excludeId?: number;
+  /** Only check the teacher when it is new or changed (keeps old periods editable). */
+  checkTeacherStatus: boolean;
+};
+
+/** Validates a period before it is saved. Throws an AppError with a clear reason. */
+const checkRoutine = async (c: RoutineCheck): Promise<void> => {
+  validateStartAndEndTime(c.startTime, c.endTime);
+
+  const isValidClassSection = await ClassRoutineModel.isClassSectionValid(c.classId, c.sectionId, c.academicYearId);
+  if (!isValidClassSection) {
+    throw new AppError("This section is not assigned to the selected class in the current academic session.", 400);
+  }
+
+  const subjectOk = await ClassRoutineModel.isSubjectInClassSection(c.subjectId, c.classId, c.sectionId, c.academicYearId);
+  if (!subjectOk) {
+    throw new AppError("This subject does not belong to the selected class and section, or it is in the trash.", 400);
+  }
+
+  if (c.teacherId && c.checkTeacherStatus) {
+    const teacher = await ClassRoutineModel.findTeacher(c.teacherId);
+    if (!teacher) throw new AppError("Selected teacher was not found.", 400);
+    if (!teacher.active) throw new AppError(`${teacher.name} is not an active teacher.`, 400);
+  }
+
+  const span = {
+    academicYearId: c.academicYearId,
+    classId: c.classId,
+    sectionId: c.sectionId,
+    teacherId: c.teacherId,
+    dayOfWeek: c.dayOfWeek,
+    startTime: c.startTime,
+    endTime: c.endTime,
+    excludeId: c.excludeId,
+  };
+
+  const classClash = await ClassRoutineModel.findClash("class", span);
+  if (classClash) {
+    throw new AppError(
+      `${classClash.class_name} - Section ${classClash.section_name} already has ${classClash.subject_name} on ${DAY_NAMES[c.dayOfWeek]} from ${classClash.start_time} to ${classClash.end_time}.`,
+      409,
+    );
+  }
+
+  const teacherClash = await ClassRoutineModel.findClash("teacher", span);
+  if (teacherClash) {
+    throw new AppError(
+      `${teacherClash.teacher_name ?? "This teacher"} is already teaching ${teacherClash.subject_name} in ${teacherClash.class_name} - Section ${teacherClash.section_name} on ${DAY_NAMES[c.dayOfWeek]} from ${teacherClash.start_time} to ${teacherClash.end_time}.`,
+      409,
+    );
+  }
+};
+
 export class ClassRoutineController {
   static getAll = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
@@ -136,6 +208,11 @@ export class ClassRoutineController {
     },
   );
 
+  static teacherOptions = catchAsync(async (_req: Request, res: Response) => {
+    const teachers = await ClassRoutineModel.activeTeachers();
+    res.status(200).json({ success: true, message: "Teachers fetched successfully.", data: teachers });
+  });
+
   static getOne = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
       const routine = await ClassRoutineModel.findById(
@@ -168,32 +245,27 @@ export class ClassRoutineController {
         day_of_week: getDayOfWeek(body.day_of_week),
         start_time: getTime(body.start_time, "Start time"),
         end_time: getTime(body.end_time, "End time"),
-        room_number: getNullableText(body.room_number),
-        remarks: getNullableText(body.remarks),
+        room_number: getLimitedText(body.room_number, "Room", 50),
+        remarks: getLimitedText(body.remarks, "Remarks", 500),
       };
 
-      validateStartAndEndTime(payload.start_time, payload.end_time);
-
-      const isValidClassSection = await ClassRoutineModel.isClassSectionValid(
-        payload.class_id,
-        payload.section_id,
+      await checkRoutine({
         academicYearId,
-      );
-
-      if (!isValidClassSection) {
-        return next(
-          new AppError(
-            "This section is not assigned to the selected class in the current academic session.",
-            400,
-          ),
-        );
-      }
+        classId: payload.class_id,
+        sectionId: payload.section_id,
+        subjectId: payload.subject_id,
+        teacherId: payload.teacher_id ?? null,
+        dayOfWeek: payload.day_of_week,
+        startTime: payload.start_time,
+        endTime: payload.end_time,
+        checkTeacherStatus: true,
+      });
 
       const routine = await ClassRoutineModel.create(payload, academicYearId);
 
       res.status(201).json({
         success: true,
-        message: "Routine created successfully.",
+        message: "Period added.",
         data: routine,
       });
     },
@@ -244,11 +316,11 @@ export class ClassRoutineController {
       }
 
       if (hasOwn(body, "room_number")) {
-        payload.room_number = getNullableText(body.room_number);
+        payload.room_number = getLimitedText(body.room_number, "Room", 50);
       }
 
       if (hasOwn(body, "remarks")) {
-        payload.remarks = getNullableText(body.remarks);
+        payload.remarks = getLimitedText(body.remarks, "Remarks", 500);
       }
 
       if (Object.keys(payload).length === 0) {
@@ -257,27 +329,20 @@ export class ClassRoutineController {
         );
       }
 
-      const classId = payload.class_id ?? existingRoutine.class_id;
-      const sectionId = payload.section_id ?? existingRoutine.section_id;
-      const startTime = payload.start_time ?? existingRoutine.start_time;
-      const endTime = payload.end_time ?? existingRoutine.end_time;
+      const teacherId = payload.teacher_id !== undefined ? payload.teacher_id : existingRoutine.teacher_id;
 
-      validateStartAndEndTime(startTime, endTime);
-
-      const isValidClassSection = await ClassRoutineModel.isClassSectionValid(
-        classId,
-        sectionId,
+      await checkRoutine({
         academicYearId,
-      );
-
-      if (!isValidClassSection) {
-        return next(
-          new AppError(
-            "This section is not assigned to the selected class in the current academic session.",
-            400,
-          ),
-        );
-      }
+        classId: payload.class_id ?? existingRoutine.class_id,
+        sectionId: payload.section_id ?? existingRoutine.section_id,
+        subjectId: payload.subject_id ?? existingRoutine.subject_id,
+        teacherId,
+        dayOfWeek: payload.day_of_week ?? existingRoutine.day_of_week,
+        startTime: payload.start_time ?? existingRoutine.start_time,
+        endTime: payload.end_time ?? existingRoutine.end_time,
+        excludeId: routineId,
+        checkTeacherStatus: payload.teacher_id !== undefined && payload.teacher_id !== existingRoutine.teacher_id,
+      });
 
       const routine = await ClassRoutineModel.update(
         routineId,
@@ -291,7 +356,7 @@ export class ClassRoutineController {
 
       res.status(200).json({
         success: true,
-        message: "Routine updated successfully.",
+        message: "Period updated.",
         data: routine,
       });
     },
@@ -310,7 +375,7 @@ export class ClassRoutineController {
 
       res.status(200).json({
         success: true,
-        message: "Routine moved to trash successfully.",
+        message: "Period removed.",
         data: routine,
       });
     },
@@ -318,10 +383,28 @@ export class ClassRoutineController {
 
   static restore = catchAsync(
     async (req: Request, res: Response, next: NextFunction) => {
-      const routine = await ClassRoutineModel.restore(
-        getId(req.params.id, "Routine"),
-        getAcademicYearId(req),
-      );
+      const routineId = getId(req.params.id, "Routine");
+      const academicYearId = getAcademicYearId(req);
+      const trashed = await ClassRoutineModel.findById(routineId, academicYearId, true);
+
+      if (!trashed || !trashed.deleted_at) {
+        return next(new AppError("Routine not found in trash.", 404));
+      }
+
+      await checkRoutine({
+        academicYearId,
+        classId: trashed.class_id,
+        sectionId: trashed.section_id,
+        subjectId: trashed.subject_id,
+        teacherId: trashed.teacher_id,
+        dayOfWeek: trashed.day_of_week,
+        startTime: trashed.start_time,
+        endTime: trashed.end_time,
+        excludeId: routineId,
+        checkTeacherStatus: true,
+      });
+
+      const routine = await ClassRoutineModel.restore(routineId, academicYearId);
 
       if (!routine) {
         return next(new AppError("Routine not found in trash.", 404));
@@ -340,7 +423,6 @@ export class ClassRoutineController {
       if (!req.user || !req.userId) {
         return next(new AppError("Please login first", 401));
       }
-      console.log(req.user)
 
       if (req.user.role !== "teacher") {
         return next(
@@ -350,7 +432,6 @@ export class ClassRoutineController {
 
       const teacherId = req.userId;
       const academicYearId = req.user.academic_year_id;
-      console.log(req.user.academic_year_id,"REQ>USER>ACADEMICYEAR")
 
       if (
         !Number.isInteger(teacherId) ||
@@ -387,7 +468,7 @@ export class ClassRoutineController {
       );
 
       if (!isDeleted) {
-        return next(new AppError("Routine not found.", 404));
+        return next(new AppError("Routine not found in trash.", 404));
       }
 
       res.status(200).json({

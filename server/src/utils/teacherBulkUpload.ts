@@ -4,6 +4,8 @@ export type TeacherBulkUploadSettings = {
   generationType: "auto" | "manual";
   prefix: string;
   requiredLength: number;
+  /** Settings → Security → minimum password length (default 6). */
+  passwordMinLength?: number;
 };
 
 export type TeacherBulkUploadRecord = {
@@ -172,8 +174,8 @@ export const validateTeacherBulkRow = async (
 
   if (!password) {
     errors.push("Password is required");
-  } else if (password.length < 6) {
-    errors.push("Password must be at least 6 characters");
+    } else if (password.length < (settings.passwordMinLength ?? 6)) {
+    errors.push(`Password must be at least ${settings.passwordMinLength ?? 6} characters`);
   }
 
   if (status && !["active", "inactive", "resigned"].includes(status)) {

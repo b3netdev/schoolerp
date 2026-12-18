@@ -12,6 +12,8 @@ router.get("/get-sections", SectionController.findAll);
 // Changing sections is admin-only.
 const adminOnly = authorizeRoles("admin");
 
+// Sections master screen: usage per section (classes this session, all sessions, periods).
+router.get("/overview", adminOnly, SectionController.overview);
 router.post("/add-section", adminOnly, SectionController.create);
 router.post("/update-section", adminOnly, SectionController.update);
 router.delete("/delete-section/:id", adminOnly, SectionController.delete);

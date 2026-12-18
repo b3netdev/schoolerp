@@ -39,7 +39,130 @@ export interface BulkAttendancePayload {
   attendance: AttendanceRow[];
 }
 
+export interface AttendanceSheetHeader {
+  class_section_id: number;
+  class_name: string;
+  section_name: string;
+  stream: string | null;
+  class_teacher: string | null;
+  session_start: string;
+  session_end: string;
+  marked_at: string | null;
+  marked_by: string | null;
+}
+
+export interface AttendanceSheetRow {
+  student_id: number;
+  student_code: string;
+  roll_no: number | null;
+  first_name: string;
+  last_name: string | null;
+  gender: string | null;
+  profile_image: string | null;
+  attended: AttendanceStatus | null;
+}
+
 export class StudentAttendanceModel {
+  /** Class-section of this session, with who last marked attendance on the date. */
+  static async sheetHeader(
+    classSectionId: number,
+    academicYearId: number,
+    attendanceDate: string,
+  ): Promise<AttendanceSheetHeader | null> {
+    const result = await query<AttendanceSheetHeader>(
+      `
+        SELECT csr.id AS class_section_id, c.class_name, sec.name AS section_name, st.name AS stream,
+          NULLIF(CONCAT_WS(' ', t.first_name, t.last_name), '') AS class_teacher,
+          to_char(ay.start_date, 'YYYY-MM-DD') AS session_start,
+          to_char(ay.end_date, 'YYYY-MM-DD') AS session_end,
+          to_char(last.updated_at, 'YYYY-MM-DD"T"HH24:MI') AS marked_at,
+          COALESCE(
+            NULLIF(CONCAT_WS(' ', lt.first_name, lt.last_name), ''),
+            CASE WHEN last.admin_id IS NOT NULL THEN COALESCE(u.name, 'Admin') END
+          ) AS marked_by
+        FROM class_section_relation csr
+        JOIN classes c ON c.id = csr.class_id
+        JOIN section sec ON sec.id = csr.section_id
+        LEFT JOIN stream st ON st.id = sec.stream_id
+        LEFT JOIN teachers t ON t.id = csr.teacher_id
+        JOIN academic_session ay ON ay.id = csr.academic_year_id
+        LEFT JOIN LATERAL (
+          SELECT a.updated_at, a.admin_id, a.teacher_id
+          FROM ${tableName} a
+          WHERE a.class_section_id = csr.id AND a.attendance_date = $3::date AND a.academic_year_id = $2
+          ORDER BY a.updated_at DESC
+          LIMIT 1
+        ) last ON TRUE
+        LEFT JOIN teachers lt ON lt.id = last.teacher_id
+        LEFT JOIN users u ON u.id = last.admin_id
+        WHERE csr.id = $1 AND csr.academic_year_id = $2 AND csr.deleted_at IS NULL
+        LIMIT 1
+      `,
+      [classSectionId, academicYearId, attendanceDate],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  /** Active students enrolled in this class-section this session, with their mark on the date. */
+  static async sheetRows(
+    classSectionId: number,
+    academicYearId: number,
+    attendanceDate: string,
+  ): Promise<AttendanceSheetRow[]> {
+    const result = await query<AttendanceSheetRow>(
+      `
+        SELECT s.id AS student_id, s.student_code, sc.roll_no, s.first_name, s.last_name,
+          (SELECT meta_value FROM student_meta m WHERE m.student_id = s.id AND m.meta_key = 'gender' AND m.deleted_at IS NULL LIMIT 1) AS gender,
+          (SELECT meta_value FROM student_meta m WHERE m.student_id = s.id AND m.meta_key = 'profile_image' AND m.deleted_at IS NULL LIMIT 1) AS profile_image,
+          a.attended
+        FROM student_class_relation sc
+        JOIN students s ON s.id = sc.student_id AND s.deleted_at IS NULL AND s.status = 'active'
+        LEFT JOIN ${tableName} a
+          ON a.student_id = s.id AND a.class_section_id = sc.class_section_id
+          AND a.academic_year_id = $2 AND a.attendance_date = $3::date
+        WHERE sc.class_section_id = $1 AND sc.academic_year_id = $2 AND sc.deleted_at IS NULL
+        ORDER BY sc.roll_no NULLS LAST, s.first_name, s.last_name, s.student_code
+      `,
+      [classSectionId, academicYearId, attendanceDate],
+    );
+    return result.rows;
+  }
+
+  /** Students (of the given ids) actually enrolled and active in this class-section this session. */
+  static async enrolledIds(classSectionId: number, academicYearId: number): Promise<Set<number>> {
+    const result = await query<{ id: number }>(
+      `
+        SELECT s.id
+        FROM student_class_relation sc
+        JOIN students s ON s.id = sc.student_id AND s.deleted_at IS NULL AND s.status = 'active'
+        WHERE sc.class_section_id = $1 AND sc.academic_year_id = $2 AND sc.deleted_at IS NULL
+      `,
+      [classSectionId, academicYearId],
+    );
+    return new Set(result.rows.map((r) => Number(r.id)));
+  }
+
+  /** Class-sections a teacher may take attendance for: class teacher, or teaches a period there. */
+  static async teacherClassSections(teacherId: number, academicYearId: number): Promise<Set<number>> {
+    const result = await query<{ id: number }>(
+      `
+        SELECT csr.id
+        FROM class_section_relation csr
+        WHERE csr.academic_year_id = $2 AND csr.deleted_at IS NULL
+          AND (
+            csr.teacher_id = $1
+            OR EXISTS (
+              SELECT 1 FROM class_routine cr
+              WHERE cr.teacher_id = $1 AND cr.deleted_at IS NULL AND cr.academic_year_id = $2
+                AND cr.class_id = csr.class_id AND cr.section_id = csr.section_id
+            )
+          )
+      `,
+      [teacherId, academicYearId],
+    );
+    return new Set(result.rows.map((r) => Number(r.id)));
+  }
+
 
   static async bulkUpsert(
     payload: BulkAttendancePayload,
@@ -110,7 +233,7 @@ export class StudentAttendanceModel {
         teacher_id = EXCLUDED.teacher_id,
         updated_at = CURRENT_TIMESTAMP
 
-      RETURNING *;
+      RETURNING *, to_char(attendance_date, 'YYYY-MM-DD') AS attendance_date;
     `;
 
     const result = await query<StudentAttendance>(
@@ -131,7 +254,7 @@ export class StudentAttendanceModel {
   ): Promise<StudentAttendance[]> {
     const result = await query<StudentAttendance>(
       `
-        SELECT *
+        SELECT *, to_char(attendance_date, 'YYYY-MM-DD') AS attendance_date
         FROM ${tableName}
         WHERE class_section_id = $1
           AND attendance_date = $2
@@ -153,7 +276,7 @@ export class StudentAttendanceModel {
   ): Promise<StudentAttendance[]> {
     const result = await query<StudentAttendance>(
       `
-        SELECT *
+        SELECT *, to_char(attendance_date, 'YYYY-MM-DD') AS attendance_date
         FROM ${tableName}
         WHERE student_id = $1
           AND academic_year_id = $2

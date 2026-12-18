@@ -13,7 +13,8 @@ const pageTitles: Record<string, string> = {
   "/students": "Students",
   "/teachers": "Teachers",
   "/parents": "Parents",
-  "/classes": "Classes & Sections",
+  "/classes": "Classes",
+  "/section": "Sections",
   "/subjects": "Subjects",
   "/attendance": "Attendance",
   "/fees": "Fees Management",
@@ -23,6 +24,7 @@ const pageTitles: Record<string, string> = {
   "/timetable": "Timetable",
   "/notices": "Notice Board",
   "/settings": "Settings",
+  "/id-cards": "ID Cards",
 };
 
 export function MainLayout() {

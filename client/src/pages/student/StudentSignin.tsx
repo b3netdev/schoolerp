@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { useNavigate } from "react-router-dom";
+import useBranding from "@/hooks/useBranding";
 import styles from "../admin/AdminSignin.module.css";
 import useStudentAuth from "@/hooks/useStudentAuth";
 
@@ -20,17 +21,24 @@ const StudentSignin = () => {
     }
   };
 
+  const { schoolName, logoUrl, loaded } = useBranding();
+
   return (
     <section className={styles.signinPage}>
       <div className={styles.overlay}></div>
 
       <div className={styles.signinWrapper}>
         <div className={styles.leftContent}>
+          {logoUrl && (
+            <img src={logoUrl} alt="" className={styles.schoolLogo} />
+          )}
           <span className={styles.badge}>Student Portal</span>
 
           <h1>
             Welcome Back to <br />
-            {import.meta.env.VITE_SCHOOL_NAME || "EduSyncOne"}
+            <span className={styles.schoolName} aria-busy={!loaded}>
+              {schoolName || "\u00a0"}
+            </span>
           </h1>
 
           <p>

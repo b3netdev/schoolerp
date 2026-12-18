@@ -29,6 +29,7 @@ import MarksEntryRouter from "./routes/marksEntry.route.js";
 import RoutineRouter from './routes/classRoutine.route.js'
 import NoticeRouter from "./routes/notice.route.js";
 import SubjectTypeRouter from "./routes/SubjectType.route.js";
+import IdCardRouter from "./routes/idCard.route.js";
 import cookieParser from "cookie-parser";
 const app = express();
 
@@ -47,6 +48,7 @@ app.use("/uploads", express.static(path.join(process.cwd(), "uploads")));
 app.use(`/${process.env.API_VERSION}/auth`, AuthRouter);
 app.use(`/${process.env.API_VERSION}/academic-session`, AcademicSessionRouter);
 app.use(`/${process.env.API_VERSION}/settings`, settingsRoutes);
+app.use(`/${process.env.API_VERSION}/id-cards`, IdCardRouter);
 app.use(`/${process.env.API_VERSION}/section`, SectionRouter);
 app.use(`/${process.env.API_VERSION}/class`, ClassRouter);
 app.use(`/${process.env.API_VERSION}/teacher`, TeachersRouter);

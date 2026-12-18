@@ -1,4 +1,5 @@
 import { Response, NextFunction, Request } from "express";
+import { query } from "../db/query.js";
 import jwt, { JwtPayload } from "jsonwebtoken";
 import { AppError } from "../utils/AppError.js";
 import { catchAsync } from "../utils/catchAsync.js";
@@ -51,6 +52,21 @@ export const isStudentAuthenticated = catchAsync(
       return next(new AppError("Student account is not active", 403));
     }
 
+        // The portal has no session picker: show the school's default session.
+    const enrolment = (
+      await query<{ class_name: string; section_name: string; roll_no: number | null; session_name: string }>(
+        `SELECT c.class_name, sec.name AS section_name, scr.roll_no, ses.name AS session_name
+           FROM student_class_relation scr
+           JOIN academic_session ses ON ses.id = scr.academic_year_id AND ses.default_session = TRUE
+           JOIN class_section_relation csr ON csr.id = scr.class_section_id
+           JOIN classes c ON c.id = csr.class_id
+           JOIN section sec ON sec.id = csr.section_id
+          WHERE scr.student_id = $1 AND scr.deleted_at IS NULL
+          LIMIT 1`,
+        [student.id],
+      )
+    ).rows[0];
+
     req.student = {
       id: student.id,
       student_code: student.student_code,
@@ -60,8 +76,12 @@ export const isStudentAuthenticated = catchAsync(
       phone: student.phone,
       profile_image:
         typeof student.meta?.profile_image === "string" && student.meta.profile_image
-          ? student.meta.profile_image
+                    ? student.meta.profile_image
           : null,
+      class_name: enrolment?.class_name ?? null,
+      section_name: enrolment?.section_name ?? null,
+      roll_no: enrolment?.roll_no ?? null,
+      session_name: enrolment?.session_name ?? null,
     };
 
     next();

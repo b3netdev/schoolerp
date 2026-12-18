@@ -51,12 +51,16 @@ interface DataTableProps {
     row: Record<string, unknown>,
   ) => void;
 
-  emptyMessage?: string;
+    emptyMessage?: string;
+
+  /** Row id to highlight (e.g. the record just saved). Rows carry data-row-id for scrolling. */
+  highlightId?: string | number | null;
 }
 
 export function DataTable({
   columns,
   data,
+  highlightId = null,
   onView,
   onEdit,
   onDelete,
@@ -116,10 +120,15 @@ export function DataTable({
 
         <tbody className="divide-y divide-border">
           {data.map((row, rowIndex) => (
-            <tr
+                        <tr
               key={String(row.id ?? rowIndex)}
-              className="transition-colors hover:bg-muted/40"
+              className={`transition-colors duration-700 ${
+                highlightId !== null && String(row.id) === String(highlightId)
+                  ? "bg-emerald-50 ring-2 ring-inset ring-emerald-300"
+                  : "hover:bg-muted/40"
+              }`}
               data-testid={`table-row-${rowIndex}`}
+              data-row-id={row.id === undefined ? undefined : String(row.id)}
             >
               {columns.map((column) => {
                 const value = String(

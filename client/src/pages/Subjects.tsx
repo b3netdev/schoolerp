@@ -135,14 +135,18 @@ export default function Subjects() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [typeFromUrl]);
 
-  const [formState, setFormState] = useState<{ item: SubjectRow | null; classSectionId?: number } | null>(null);
+    const [formState, setFormState] = useState<{ item: SubjectRow | null; classSectionId?: number } | null>(null);
+  /** Subject just added/edited: scroll to it and highlight it for a moment. */
+  const [focusTarget, setFocusTarget] = useState<{ classSectionId: number; subjectId: number | null; name: string } | null>(null);
+  const [highlightId, setHighlightId] = useState<number | null>(null);
   const [assignItem, setAssignItem] = useState<SubjectRow | null>(null);
   const [deleteItem, setDeleteItem] = useState<SubjectRow | null>(null);
   const [restoreItem, setRestoreItem] = useState<SubjectRow | null>(null);
   const [permanentDeleteItem, setPermanentDeleteItem] = useState<SubjectRow | null>(null);
 
-  const load = useCallback(async () => {
-    setIsLoading(true);
+  /** quiet: refresh in place (no skeleton), so the page keeps its scroll position. */
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setIsLoading(true);
     try {
       const [live, trashed, relations, types] = await Promise.all([
         api.get("/subjects/get-subjects", { params: { status: "all", page: 1, limit: LOAD_LIMIT } }),
@@ -217,7 +221,30 @@ export default function Subjects() {
       .filter((g) => g.shown.length > 0 || !filtering);
   }, [subjects, classSections, classFilter, search, typeFilter, matches]);
 
-  const visibleTrash = useMemo(() => trash.filter(matches), [trash, matches]);
+    const visibleTrash = useMemo(() => trash.filter(matches), [trash, matches]);
+
+  // Bring the saved subject into view once the reloaded list has rendered it.
+  useEffect(() => {
+    if (!focusTarget || isLoading) return;
+    const subject =
+      subjects.find((x) => focusTarget.subjectId !== null && x.id === focusTarget.subjectId) ??
+      subjects.find((x) => x.class_section_id === focusTarget.classSectionId && x.name.toLowerCase() === focusTarget.name.toLowerCase());
+    const frame = requestAnimationFrame(() => {
+      const el =
+        (subject && document.querySelector(`[data-subject-id="${subject.id}"]`)) ||
+        document.querySelector(`[data-section-id="${focusTarget.classSectionId}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (subject) setHighlightId(subject.id);
+      setFocusTarget(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusTarget, isLoading, subjects, groups]);
+
+  useEffect(() => {
+    if (highlightId === null) return;
+    const timer = window.setTimeout(() => setHighlightId(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [highlightId]);
 
   const totals = useMemo(() => {
     const withSubjects = new Set(subjects.map((s) => s.class_section_id));
@@ -238,7 +265,7 @@ export default function Subjects() {
     setMoving(true);
     try {
       await api.post(`/subjects/move-subject/${subject.id}`, { direction }, { skipSuccessToast: true });
-      await load();
+      await load(true);
     } catch {
       // API client shows the reason.
     } finally {
@@ -249,7 +276,7 @@ export default function Subjects() {
   const runAndReload = async (work: () => Promise<unknown>, close: () => void) => {
     try {
       await work();
-      await load();
+      await load(true);
     } catch {
       // API client shows the reason.
     } finally {
@@ -392,7 +419,7 @@ export default function Subjects() {
         ) : (
           <div className="divide-y divide-border">
             {groups.map(({ cs, all, shown }) => (
-              <section key={cs.id}>
+                            <section key={cs.id} data-section-id={cs.id} className="scroll-mt-24">
                 <header className="flex flex-wrap items-center gap-2 bg-muted/40 px-5 py-2.5">
                   <h3 className="text-sm font-semibold text-foreground">{sectionLabel(cs)}</h3>
                   <span className="text-xs text-muted-foreground">
@@ -421,7 +448,13 @@ export default function Subjects() {
                       const used = isUsed(s);
                       const canReorder = isAdmin && !search.trim() && !typeFilter && !moving;
                       return (
-                        <li key={s.id} className="flex flex-col gap-2 px-5 py-2.5 transition-colors hover:bg-muted/30 md:flex-row md:items-center md:gap-4">
+                                                <li
+                          key={s.id}
+                          data-subject-id={s.id}
+                          className={`flex flex-col gap-2 px-5 py-2.5 transition-colors duration-700 md:flex-row md:items-center md:gap-4 ${
+                            highlightId === s.id ? "bg-emerald-50 ring-2 ring-inset ring-emerald-300" : "hover:bg-muted/30"
+                          }`}
+                        >
                           <div className="flex min-w-0 items-center gap-3 md:w-72">
                             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
                               {index + 1}
@@ -522,9 +555,17 @@ export default function Subjects() {
           subjectTypes={subjectTypes}
           subjects={subjects}
           onClose={() => setFormState(null)}
-          onSaved={async () => {
+                    onSaved={async (saved) => {
             setFormState(null);
-            await load();
+            // Make sure the saved subject isn't hidden by the current tab or filters.
+            setStatusFilter("all");
+            const cs = classSections.find((x) => x.id === saved.class_section_id);
+            if (classFilter && cs && String(cs.class_id) !== classFilter) setClassFilter(String(cs.class_id));
+            const typeOk = !typeFilter || (typeFilter === "none" ? !saved.subject_type_id : String(saved.subject_type_id) === typeFilter);
+            if (!typeOk) setTypeFilter("");
+            if (search.trim() && !saved.name.toLowerCase().includes(search.trim().toLowerCase())) setSearch("");
+            await load(true);
+            setFocusTarget({ classSectionId: saved.class_section_id, subjectId: saved.id, name: saved.name });
           }}
         />
       )}
@@ -536,7 +577,7 @@ export default function Subjects() {
         onClose={() => setAssignItem(null)}
         onSuccess={() => {
           setAssignItem(null);
-          void load();
+          void load(true);
         }}
       />
 
@@ -642,7 +683,7 @@ function SubjectFormModal({
   subjectTypes: SubjectType[];
   subjects: SubjectRow[];
   onClose: () => void;
-  onSaved: () => Promise<void>;
+    onSaved: (saved: { id: number | null; class_section_id: number; name: string; subject_type_id: number | null }) => Promise<void>;
 }) {
   const isEdit = Boolean(item);
   const [classSectionId, setClassSectionId] = useState(String(item?.class_section_id ?? presetClassSectionId ?? ""));
@@ -687,12 +728,14 @@ function SubjectFormModal({
       description: description.trim() || null,
     };
     try {
+            let savedId: number | null = item?.id ?? null;
       if (isEdit && item) {
         await api.post(`/subjects/update-subject/${item.id}`, payload);
       } else {
-        await api.post("/subjects/add-subject", payload);
+        const res = await api.post("/subjects/add-subject", payload);
+        savedId = Number(res.data?.data?.id) || null;
       }
-      await onSaved();
+      await onSaved({ id: savedId, class_section_id: payload.class_section_id, name: payload.name, subject_type_id: payload.subject_type_id });
     } catch {
       // API client shows the reason; keep the form open.
     } finally {
